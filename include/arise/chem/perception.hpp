@@ -109,6 +109,41 @@ struct NmrEquivalence {
 [[nodiscard]] int carbon_environments(const Molecule& molecule,
                                       const std::vector<std::size_t>& classes);
 
+/// One code per atom and radius describing the atom's surroundings out to that many bonds
+/// (the engine-2 plan's HOSE-style "spheres", 2026-12-06): equal codes mean equal
+/// surroundings as far as the code sees, in any molecule, however the SMILES was written.
+/// - Radius 0 codes the atom alone: element, isotope, charge (one shared value for atoms
+///   that share a charge by resonance, as in symmetry_classes), total hydrogens, heavy
+///   neighbours, and the size of the smallest ring through the atom (0 if none).
+/// - Radius r + 1 codes the atom's radius-r code with the sorted radius-r codes of its heavy
+///   neighbours, each paired with its bond kind: the bond order, with bonds of aromatic
+///   rings (aromatic_rings) as one kind and bonds to resonance-shared terminal atoms as
+///   another, so the Kekulé form chosen does not matter.
+/// Codes are 64-bit hashes computed the same way on every platform; two different
+/// surroundings sharing a code is possible but very unlikely. Explicit [H] atoms count only
+/// toward their neighbour's hydrogens; their own codes are computed like any atom's.
+class SphereCodes {
+public:
+    SphereCodes() = default;
+    SphereCodes(std::size_t atoms, int max_radius);
+
+    /// The largest radius coded.
+    [[nodiscard]] int max_radius() const noexcept { return max_radius_; }
+    /// The number of atoms coded.
+    [[nodiscard]] std::size_t atoms() const noexcept;
+    /// The code of `atom` at `radius` (0 <= radius <= max_radius()).
+    [[nodiscard]] std::uint64_t code(std::size_t atom, int radius) const noexcept;
+    void set(std::size_t atom, int radius, std::uint64_t code) noexcept;
+
+private:
+    int max_radius_ = 0;
+    std::vector<std::uint64_t> codes_;  // atom-major: atom * (max_radius_ + 1) + radius
+};
+
+/// The sphere codes of every atom of `molecule`, radius 0 to `max_radius` (a negative
+/// radius counts as 0).
+[[nodiscard]] SphereCodes sphere_codes(const Molecule& molecule, int max_radius);
+
 /// Functional groups a chemist can confirm or rule out: fine-grained motifs that NMR can
 /// tell apart, as signed off in docs/chem_group_definitions.md (each maps to a ChEBI
 /// class). Counts are per carbonyl carbon, per OH, per N, per bond or per ring.
