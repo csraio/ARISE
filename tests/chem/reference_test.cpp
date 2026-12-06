@@ -26,6 +26,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -366,6 +367,39 @@ TEST(Reference, SymmetryClassesMatchRdkit) {
         std::vector<int> ours;
         for (const auto cls : arise::chem::symmetry_classes(molecule.value())) {
             ours.push_back(static_cast<int>(cls));
+        }
+        const auto problem = symmetry_problem(ours, entry);
+        if (!problem.empty()) {
+            problems.push_back(std::string{entry.smiles} + ": " + problem + " (ARISE " +
+                               join(ours) + ", RDKit " + join(entry.classes) + ")");
+        }
+    }
+    expect_no_disagreements(problems, checked);
+}
+
+// chem::sphere_codes at a radius as large as the molecule split atoms like RDKit's ranks
+// (or standard InChI's equivalence layer), with the same exclusions and comparison as
+// SymmetryClassesMatchRdkit: the codes add the smallest ring size, which equivalent atoms
+// always share, so they must agree with RDKit wherever symmetry_classes does, and also where
+// refinement without ring sizes merges atoms RDKit splits.
+TEST(Reference, SphereCodesSplitAtomsAsRdkitDoes) {
+    std::vector<std::string> problems;
+    std::size_t checked = 0;
+    for (const auto& entry : oracle()) {
+        const auto molecule = arise::chem::parse_smiles(entry.smiles);
+        if (entry.aromaticity_differs || !molecule.ok()) {
+            continue;
+        }
+        ++checked;
+        const auto& m = molecule.value();
+        const int radius = static_cast<int>(m.atoms().size());
+        const auto codes = arise::chem::sphere_codes(m, radius);
+        std::map<std::uint64_t, int> first;
+        std::vector<int> ours;
+        for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
+            const auto [found, added] =
+                first.emplace(codes.code(atom, radius), static_cast<int>(first.size()));
+            ours.push_back(found->second);
         }
         const auto problem = symmetry_problem(ours, entry);
         if (!problem.empty()) {

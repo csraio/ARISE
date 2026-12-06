@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -468,14 +469,29 @@ std::set<std::size_t> delocalized_bonds(const Molecule& molecule) {
 // Hydrogen atoms enter only through hydrogen_count, never as neighbours, so a methyl
 // written with explicit [H] atoms matches one with implicit hydrogens.
 // `delocalized` is delocalized_bonds(molecule).
-std::vector<int> initial_labels(const Molecule& molecule,
-                                const std::set<std::size_t>& delocalized) {
+// Each atom's charge as an invariant: its formal charge, except one shared value for a
+// terminal atom that shares a charge by resonance (delocalized_bonds), so the two O of a
+// nitro group look alike. `delocalized` is delocalized_bonds(molecule).
+std::vector<int> charge_invariants(const Molecule& molecule,
+                                   const std::set<std::size_t>& delocalized) {
     const auto& atoms = molecule.atoms();
     std::vector<bool> shared(atoms.size(), false);
     for (const auto bond : delocalized) {
         shared[molecule.bonds()[bond].first] = true;
         shared[molecule.bonds()[bond].second] = true;
     }
+    std::vector<int> charges(atoms.size());
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        charges[i] =
+            shared[i] && molecule.bonds_of(i).size() == 1 ? kDelocalizedCharge : atoms[i].charge;
+    }
+    return charges;
+}
+
+std::vector<int> initial_labels(const Molecule& molecule,
+                                const std::set<std::size_t>& delocalized) {
+    const auto& atoms = molecule.atoms();
+    const auto charges = charge_invariants(molecule, delocalized);
     std::vector<std::array<int, 5>> signatures;
     signatures.reserve(atoms.size());
     for (std::size_t i = 0; i < atoms.size(); ++i) {
@@ -486,7 +502,7 @@ std::vector<int> initial_labels(const Molecule& molecule,
         signatures.push_back({
             static_cast<int>(atoms[i].element),
             atoms[i].isotope,
-            shared[i] && molecule.bonds_of(i).size() == 1 ? kDelocalizedCharge : atoms[i].charge,
+            charges[i],
             molecule.hydrogen_count(i),
             static_cast<int>(heavy_degree),
         });
@@ -1623,6 +1639,77 @@ Occurrences find_rings(const Molecule& molecule, const Aromaticity& aromaticity,
     return found;
 }
 
+// ---- Sphere codes ----------------------------------------------------------------------
+
+// A 64-bit mixing step (the finalizer of the splitmix64 generator): spreads every input bit
+// over the whole result, with unsigned arithmetic that is identical on every platform.
+std::uint64_t mix(std::uint64_t x) noexcept {
+    x ^= x >> 30U;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27U;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31U;
+    return x;
+}
+
+// Folds `value` into the running hash `seed`; the order of values matters.
+std::uint64_t combine(std::uint64_t seed, std::uint64_t value) noexcept {
+    return mix(seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6U) + (seed >> 2U)));
+}
+
+std::uint64_t as_code(int value) noexcept {
+    return static_cast<std::uint64_t>(static_cast<std::int64_t>(value));
+}
+
+// Bonds from `from` to `to` on the shortest path that avoids bond `skip`, or 0 if `to`
+// cannot be reached that way.
+std::size_t path_avoiding(const Molecule& molecule, std::size_t from, std::size_t to,
+                          std::size_t skip, std::vector<std::size_t>& distance,
+                          std::vector<std::size_t>& queue) {
+    constexpr auto kUnseen = std::numeric_limits<std::size_t>::max();
+    distance.assign(molecule.atoms().size(), kUnseen);
+    queue.clear();
+    distance[from] = 0;
+    queue.push_back(from);
+    for (std::size_t head = 0; head < queue.size(); ++head) {
+        const auto atom = queue[head];
+        for (const auto bond : molecule.bonds_of(atom)) {
+            const auto next = molecule.neighbor(bond, atom);
+            if (bond == skip || distance[next] != kUnseen) {
+                continue;
+            }
+            distance[next] = distance[atom] + 1;
+            if (next == to) {
+                return distance[next];
+            }
+            queue.push_back(next);
+        }
+    }
+    return 0;
+}
+
+// The size of the smallest ring through each atom (0 if none): the shortest way back to
+// the atom through each of its ring bonds. `in_ring` is ring_bonds(molecule).
+std::vector<int> smallest_rings(const Molecule& molecule, const std::vector<bool>& in_ring) {
+    std::vector<int> sizes(molecule.atoms().size(), 0);
+    std::vector<std::size_t> distance;
+    std::vector<std::size_t> queue;
+    for (std::size_t atom = 0; atom < sizes.size(); ++atom) {
+        for (const auto bond : molecule.bonds_of(atom)) {
+            if (!in_ring[bond]) {
+                continue;
+            }
+            const auto back =
+                path_avoiding(molecule, atom, molecule.neighbor(bond, atom), bond, distance, queue);
+            const int size = static_cast<int>(back) + 1;
+            if (back > 0 && (sizes[atom] == 0 || size < sizes[atom])) {
+                sizes[atom] = size;
+            }
+        }
+    }
+    return sizes;
+}
+
 }  // namespace
 
 int exchangeable_hydrogens(const Molecule& molecule) noexcept {
@@ -1751,6 +1838,64 @@ int carbon_environments(const Molecule& molecule, const std::vector<std::size_t>
     std::sort(carbon_classes.begin(), carbon_classes.end());
     return static_cast<int>(std::distance(
         carbon_classes.begin(), std::unique(carbon_classes.begin(), carbon_classes.end())));
+}
+
+SphereCodes::SphereCodes(std::size_t atoms, int max_radius)
+    : max_radius_(std::max(max_radius, 0)),
+      codes_(atoms * static_cast<std::size_t>(max_radius_ + 1), 0) {}
+
+std::size_t SphereCodes::atoms() const noexcept {
+    return codes_.size() / static_cast<std::size_t>(max_radius_ + 1);
+}
+
+std::uint64_t SphereCodes::code(std::size_t atom, int radius) const noexcept {
+    return codes_[(atom * static_cast<std::size_t>(max_radius_ + 1)) +
+                  static_cast<std::size_t>(radius)];
+}
+
+void SphereCodes::set(std::size_t atom, int radius, std::uint64_t code) noexcept {
+    codes_[(atom * static_cast<std::size_t>(max_radius_ + 1)) + static_cast<std::size_t>(radius)] =
+        code;
+}
+
+SphereCodes sphere_codes(const Molecule& molecule, int max_radius) {
+    const std::size_t n = molecule.atoms().size();
+    SphereCodes codes(n, max_radius);
+    if (n == 0) {
+        return codes;
+    }
+    const auto aromaticity = perceive_aromaticity(molecule);
+    const auto delocalized = delocalized_bonds(molecule);
+    const auto links = neighbourhood(molecule, aromaticity, delocalized);
+    const auto charges = charge_invariants(molecule, delocalized);
+    const auto rings = smallest_rings(molecule, aromaticity.ring_bonds);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& atom = molecule.atoms()[i];
+        std::uint64_t code = combine(0, as_code(static_cast<int>(atom.element)));
+        code = combine(code, as_code(atom.isotope));
+        code = combine(code, as_code(charges[i]));
+        code = combine(code, as_code(molecule.hydrogen_count(i)));
+        code = combine(code, static_cast<std::uint64_t>(links.of(i).size()));
+        code = combine(code, as_code(rings[i]));
+        codes.set(i, 0, code);
+    }
+    std::vector<std::pair<int, std::uint64_t>> around;
+    for (int radius = 1; radius <= codes.max_radius(); ++radius) {
+        for (std::size_t i = 0; i < n; ++i) {
+            around.clear();
+            for (const auto& link : links.of(i)) {
+                around.emplace_back(link.code, codes.code(link.atom, radius - 1));
+            }
+            std::sort(around.begin(), around.end());
+            std::uint64_t code = combine(0, codes.code(i, radius - 1));
+            for (const auto& [kind, neighbour] : around) {
+                code = combine(code, as_code(kind));
+                code = combine(code, neighbour);
+            }
+            codes.set(i, radius, code);
+        }
+    }
+    return codes;
 }
 
 std::string_view to_string(Group group) noexcept {
