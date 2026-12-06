@@ -1,0 +1,13 @@
+add_executable(arise_predict_tests
+    shift_holdout_test.cpp
+    shift_table_test.cpp)
+
+target_link_libraries(arise_predict_tests
+    PRIVATE
+        arise::predict
+        arise_group_shifts
+        arise_test_fixtures
+        GTest::gtest_main)
+arise_set_warnings(arise_predict_tests)
+
+gtest_discover_tests(arise_predict_tests)
