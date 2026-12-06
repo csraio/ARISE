@@ -10,24 +10,29 @@
 //   * For records that are PubChem candidates (nmrshiftdb2_pubchem_matches.tsv), every
 //     candidate of the same formula (pubchem_rdkit_oracle.tsv) is ranked, and the place of
 //     the true structure is reported: what this step buys.
+//   * What an HSQC could give instead of DEPT (the HSQC plan, PR A) is an on-demand report
+//     over the same PubChem records, with missed-cross-peak rates measured on BMRB.
 // Both read the full extract, so they are measured natively and skipped under wasm.
 
 #include "arise/chem/molecule.hpp"
 #include "arise/chem/perception.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/hybridization.hpp"
+#include "bmrb_cases.hpp"
 #include "group_shifts.hpp"
 #include "reference_fixtures.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -267,9 +272,18 @@ std::size_t rank_without_dept(const arise::chem::Molecule& molecule,
     return place.ahead + place.level + 1;
 }
 
-std::optional<std::size_t> rank_match(std::string_view line, const RecordsById& by_id,
-                                      const std::vector<Candidate>& candidates,
-                                      Evidence evidence = Evidence::Dept) {
+// One nmrshiftdb2_pubchem_matches.tsv row resolved: the record, its structure and peak list
+// (complete DEPT types), and its true structure among the PubChem candidates.
+struct Match {
+    const arise::tools::ShiftRecord* record = nullptr;
+    arise::chem::Molecule molecule;
+    std::vector<CarbonAssignment> peaks;
+    const Candidate* truth = nullptr;
+};
+
+// The row (record id, candidate SMILES) resolved, or none when the record is out of scope.
+std::optional<Match> find_match(std::string_view line, const RecordsById& by_id,
+                                const std::vector<Candidate>& candidates) {
     const auto fields = split(line, '\t');
     EXPECT_EQ(fields.size(), 2U) << line;
     if (fields.size() != 2) {
@@ -279,12 +293,12 @@ std::optional<std::size_t> rank_match(std::string_view line, const RecordsById& 
     if (found == by_id.end()) {
         return std::nullopt;  // outside the extract's scope (e.g. too many heavy atoms)
     }
-    const auto molecule = arise::chem::parse_smiles(found->second->smiles);
+    auto molecule = arise::chem::parse_smiles(found->second->smiles);
     EXPECT_TRUE(molecule) << fields[0];
     if (!molecule) {
         return std::nullopt;
     }
-    const auto peaks = observed_peaks(molecule.value(), *found->second);
+    auto peaks = observed_peaks(molecule.value(), *found->second);
     if (!peaks) {
         return std::nullopt;  // a carbon without an assigned shift
     }
@@ -294,14 +308,30 @@ std::optional<std::size_t> rank_match(std::string_view line, const RecordsById& 
     if (truth == candidates.end()) {
         return std::nullopt;
     }
-    if (evidence != Evidence::Dept) {
-        return rank_without_dept(molecule.value(), *found->second, *peaks, candidates, *truth,
-                                 evidence);
+    return Match{
+        .record = found->second,
+        .molecule = std::move(molecule).value(),
+        .peaks = std::move(*peaks),
+        .truth = &*truth,
+    };
+}
+
+std::optional<std::size_t> rank_match(std::string_view line, const RecordsById& by_id,
+                                      const std::vector<Candidate>& candidates,
+                                      Evidence evidence = Evidence::Dept) {
+    const auto match = find_match(line, by_id, candidates);
+    if (!match) {
+        return std::nullopt;
     }
-    const auto place = place_of(*peaks, candidates, *truth);
-    EXPECT_TRUE(place.active) << fields[0] << " " << fields[1];
-    std::cout << "  " << fields[0] << " " << fields[1] << ": rank " << place.ahead + 1 << " to "
-              << place.ahead + place.level + 1 << " of " << place.candidates << "\n";
+    if (evidence != Evidence::Dept) {
+        return rank_without_dept(match->molecule, *match->record, match->peaks, candidates,
+                                 *match->truth, evidence);
+    }
+    const auto place = place_of(match->peaks, candidates, *match->truth);
+    EXPECT_TRUE(place.active) << match->record->id << " " << match->truth->smiles;
+    std::cout << "  " << match->record->id << " " << match->truth->smiles << ": rank "
+              << place.ahead + 1 << " to " << place.ahead + place.level + 1 << " of "
+              << place.candidates << "\n";
     return place.ahead + place.level + 1;
 }
 
@@ -461,7 +491,7 @@ TEST(CarbonFitReference, AcceptedHybridizationSuggestionsKeepTrueStructuresActiv
 // build/dev/tests/filter/arise_filter_tests with --gtest_also_run_disabled_tests and
 // --gtest_filter='*PubChemRanksWithoutDept*'.
 // Measured 2026-11-22 over 114 records: median worst-case rank 340 without DEPT, 120 with
-// accepted sp2/sp3 counts (38 with a complete DEPT).
+// accepted sp2 and sp3 counts (38 with a complete DEPT).
 TEST(CarbonFitReference, DISABLED_PubChemRanksWithoutDeptWithAndWithoutAcceptedCounts) {
 #ifdef __EMSCRIPTEN__
     GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
@@ -489,6 +519,387 @@ TEST(CarbonFitReference, DISABLED_PubChemRanksWithoutDeptWithAndWithoutAcceptedC
                   << ranks.size() << " records; worst-case rank: median " << ranks[ranks.size() / 2]
                   << ", 90th percentile " << ranks[(ranks.size() * 9) / 10] << ", worst "
                   << ranks.back() << "\n";
+    }
+#endif
+}
+
+#ifndef __EMSCRIPTEN__
+// ---- What an HSQC could give instead of DEPT (the HSQC plan, PR A, 2026-12-05) ---------------
+
+// How each 13C peak's carbon types are known in a scenario.
+enum class Typing : std::uint8_t {
+    Perfect,          // DEPT-90 and DEPT-135: every type
+    Edited,           // edited HSQC (or DEPT-135 alone): {C}, {CH, CH3} or {CH2}
+    Plain,            // plain HSQC: {C} or {CH, CH2, CH3}
+    EditedIntegrals,  // edited HSQC plus the 1H integrals, the safe rule
+    None,             // no types: every type possible
+};
+
+// One peak's types under `typing`, from the true types of its carbons and their total H.
+// - A peak with a protonated carbon has a cross peak, so it reads as protonated only (a
+//   quaternary carbon at the same shift is hidden); `missed` drops that cross peak.
+// - A peak without a cross peak reads as {C}, or as every type when `absent_unknown`.
+// - The safe integral rule (the HSQC plan): a total below 3 rules out CH3, below 2 rules out
+//   CH2. Overlapping 1H peaks only raise a total, so the rule never removes a true type.
+CarbonTypeSet typed(CarbonTypeSet truth, int hydrogens, Typing typing, bool missed,
+                    bool absent_unknown) {
+    using arise::nmr1d::CarbonType;
+    if (typing == Typing::Perfect) {
+        return truth;
+    }
+    if (typing == Typing::None) {
+        return CarbonTypeSet::all();
+    }
+    const bool protonated = truth.contains(CarbonType::CH) || truth.contains(CarbonType::CH2) ||
+                            truth.contains(CarbonType::CH3);
+    if (!protonated || missed) {
+        return absent_unknown ? CarbonTypeSet::all() : CarbonTypeSet{CarbonType::C};
+    }
+    if (typing == Typing::Plain) {
+        return {CarbonType::CH, CarbonType::CH2, CarbonType::CH3};
+    }
+    CarbonTypeSet set;
+    if (truth.contains(CarbonType::CH) || truth.contains(CarbonType::CH3)) {
+        set = set | CarbonTypeSet{CarbonType::CH, CarbonType::CH3};
+    }
+    if (truth.contains(CarbonType::CH2)) {
+        set = set | CarbonTypeSet{CarbonType::CH2};
+    }
+    if (typing == Typing::EditedIntegrals) {
+        if (hydrogens < 3) {
+            set = set & CarbonTypeSet{CarbonType::C, CarbonType::CH, CarbonType::CH2};
+        }
+        if (hydrogens < 2) {
+            set = set & CarbonTypeSet{CarbonType::C, CarbonType::CH, CarbonType::CH3};
+        }
+    }
+    return set;
+}
+
+// The total H on the carbons of each peak of observed_peaks (same order: by shift).
+std::vector<int> peak_hydrogens(const arise::chem::Molecule& molecule,
+                                const arise::tools::ShiftRecord& record) {
+    std::map<double, int> by_shift;
+    for (std::size_t atom = 0; atom < record.shifts.size(); ++atom) {
+        const auto& shift = record.shifts[atom];
+        if (molecule.atoms()[atom].element == arise::chem::Element::C && shift.has_value()) {
+            by_shift[*shift] += molecule.hydrogen_count(atom);
+        }
+    }
+    std::vector<int> totals;
+    totals.reserve(by_shift.size());
+    for (const auto& entry : by_shift) {
+        totals.push_back(entry.second);
+    }
+    return totals;
+}
+
+// One scenario of the report.
+struct Scenario {
+    std::string name;
+    Typing typing = Typing::Perfect;
+    // The share of protonated peaks whose cross peak is missed, drawn with std::mt19937
+    // (its output sequence is fixed by the standard) from `seed`.
+    double miss_rate = 0;
+    std::uint32_t seed = 0;
+    // Confirmed minimum counts instead of (or as well as) per-peak types: the number of peaks
+    // with a CH2 cross peak in an edited HSQC, and the accepted sp2 and sp3 counts.
+    bool ch2_minimum = false;
+    bool hybridization = false;
+    // A peak without a cross peak is of unknown type, not {C}.
+    bool absent_unknown = false;
+};
+
+Scenario scenario(std::string name, Typing typing, bool ch2_minimum = false,
+                  bool hybridization = false, double miss_rate = 0, std::uint32_t seed = 0,
+                  bool absent_unknown = false) {
+    return {
+        .name = std::move(name),
+        .typing = typing,
+        .miss_rate = miss_rate,
+        .seed = seed,
+        .ch2_minimum = ch2_minimum,
+        .hybridization = hybridization,
+        .absent_unknown = absent_unknown,
+    };
+}
+
+struct ScenarioResult {
+    std::vector<std::size_t> ranks;
+    std::size_t active = 0;
+};
+
+// The match's peaks typed as `scenario` says, drawing missed cross peaks from `draws`.
+std::vector<CarbonAssignment> scenario_peaks(const Scenario& scenario, const Match& match,
+                                             std::mt19937& draws) {
+    // A draw below this misses: the rate as a share of mt19937's 2^32 outputs.
+    const auto miss_below = static_cast<std::uint64_t>(scenario.miss_rate * 4294967296.0);
+    const auto hydrogens = peak_hydrogens(match.molecule, *match.record);
+    EXPECT_EQ(hydrogens.size(), match.peaks.size()) << match.record->id;
+    auto peaks = match.peaks;
+    for (std::size_t i = 0; i < peaks.size() && i < hydrogens.size(); ++i) {
+        const bool missed = scenario.miss_rate > 0 &&
+                            peaks[i].possible != CarbonTypeSet{arise::nmr1d::CarbonType::C} &&
+                            draws() < miss_below;
+        peaks[i].possible = typed(peaks[i].possible, hydrogens[i], scenario.typing, missed,
+                                  scenario.absent_unknown);
+    }
+    return peaks;
+}
+
+// The counts the chemist confirms in `scenario`, if any.
+std::optional<arise::filter::ConfirmedCarbonCounts> scenario_counts(
+    const Scenario& scenario, const Match& match, const std::vector<CarbonAssignment>& peaks) {
+    if (!scenario.hybridization && !scenario.ch2_minimum) {
+        return std::nullopt;
+    }
+    auto confirmed = scenario.hybridization
+                         ? accepted_counts(match.molecule, *match.record, peaks, windows())
+                         : arise::filter::ConfirmedCarbonCounts{};
+    if (scenario.ch2_minimum) {
+        confirmed.ch2 = static_cast<int>(
+            std::count_if(match.peaks.begin(), match.peaks.end(), [](const auto& peak) {
+                return peak.possible.contains(arise::nmr1d::CarbonType::CH2);
+            }));
+    }
+    return confirmed;
+}
+
+ScenarioResult run_scenario(const Scenario& scenario, const std::vector<Match>& matches,
+                            const std::vector<Candidate>& candidates) {
+    std::mt19937 draws{scenario.seed};
+    ScenarioResult result;
+    for (const auto& match : matches) {
+        const auto peaks = scenario_peaks(scenario, match, draws);
+        const auto place =
+            place_of(peaks, candidates, *match.truth, scenario_counts(scenario, match, peaks));
+        result.active += place.active ? 1U : 0U;
+        result.ranks.push_back(place.ahead + place.level + 1);
+    }
+    std::sort(result.ranks.begin(), result.ranks.end());
+    return result;
+}
+
+// BMRB protonated 13C peaks (every assigned carbon has bonded H) in cases with an HSQC: how
+// many have no one-bond HSQC row assigned to their carbon, and how many have no HSQC peak
+// within `tolerance` once the case's offset (the median gap between one-bond HSQC rows and
+// the nearest 13C peak of the same carbon) is removed.
+struct CrossPeakCounts {
+    std::size_t protonated = 0;
+    std::size_t unassigned = 0;
+    std::size_t unpaired = 0;
+};
+
+bool shares_atom(const std::vector<std::size_t>& a, const std::vector<std::size_t>& b) {
+    return std::any_of(a.begin(), a.end(), [&](std::size_t atom) {
+        return std::find(b.begin(), b.end(), atom) != b.end();
+    });
+}
+
+bool one_bond(const arise::test::BmrbPeak& row) {
+    return row.c_shift && shares_atom(row.c_atoms, row.h_atoms);
+}
+
+// The gap between one-bond HSQC row `row` and the nearest 13C peak of the same carbon.
+std::optional<double> nearest_gap(const arise::test::BmrbPeak& row,
+                                  const std::vector<arise::test::BmrbPeak>& carbon) {
+    if (!one_bond(row) || !row.c_shift.has_value()) {
+        return std::nullopt;
+    }
+    std::optional<double> nearest;
+    for (const auto& peak : carbon) {
+        if (!peak.c_shift.has_value() || !shares_atom(row.c_atoms, peak.c_atoms)) {
+            continue;
+        }
+        const double gap = *row.c_shift - *peak.c_shift;
+        if (!nearest.has_value() || std::abs(gap) < std::abs(*nearest)) {
+            nearest = gap;
+        }
+    }
+    return nearest;
+}
+
+double case_offset(const std::vector<arise::test::BmrbPeak>& carbon,
+                   const std::vector<arise::test::BmrbPeak>& hsqc) {
+    std::vector<double> gaps;
+    for (const auto& row : hsqc) {
+        if (const auto gap = nearest_gap(row, carbon)) {
+            gaps.push_back(*gap);
+        }
+    }
+    if (gaps.empty()) {
+        return 0;
+    }
+    std::sort(gaps.begin(), gaps.end());
+    return gaps[gaps.size() / 2];
+}
+
+CrossPeakCounts bmrb_cross_peaks(double tolerance) {
+    CrossPeakCounts counts;
+    for (const auto& one : arise::test::bmrb_cases()) {
+        const auto carbon = one.list("13C");
+        const auto hsqc = one.list("HSQC");
+        if (carbon.empty() || hsqc.empty()) {
+            continue;
+        }
+        const double offset = case_offset(carbon, hsqc);
+        for (const auto& peak : carbon) {
+            const bool protonated =
+                peak.c_shift && !peak.c_atoms.empty() &&
+                std::all_of(peak.c_atoms.begin(), peak.c_atoms.end(),
+                            [&](std::size_t atom) { return one.hydrogens[atom] > 0; });
+            if (!protonated) {
+                continue;
+            }
+            ++counts.protonated;
+            const bool assigned = std::any_of(hsqc.begin(), hsqc.end(), [&](const auto& row) {
+                return one_bond(row) && shares_atom(row.c_atoms, peak.c_atoms);
+            });
+            const bool paired = std::any_of(hsqc.begin(), hsqc.end(), [&](const auto& row) {
+                return row.c_shift && std::abs(*row.c_shift - offset - *peak.c_shift) <= tolerance;
+            });
+            counts.unassigned += assigned ? 0U : 1U;
+            counts.unpaired += paired ? 0U : 1U;
+        }
+    }
+    return counts;
+}
+
+double share(std::size_t part, std::size_t whole) {
+    return whole == 0 ? 0.0 : static_cast<double>(part) / static_cast<double>(whole);
+}
+#endif
+
+#ifndef __EMSCRIPTEN__
+// The missed-cross-peak rates measured on BMRB, printed: (no one-bond row assigned, no HSQC
+// peak within 0.3 ppm after the case offset).
+std::pair<double, double> print_bmrb_rates() {
+    double unassigned_rate = 0;
+    double unpaired_rate = 0;
+    const std::array<double, 3> tolerances = {0.1, 0.3, 0.6};
+    for (std::size_t t = 0; t < tolerances.size(); ++t) {
+        const auto counts = bmrb_cross_peaks(tolerances[t]);
+        EXPECT_GT(counts.protonated, 1000U);
+        std::cout << "[ hsqc ] BMRB protonated 13C peaks " << counts.protonated
+                  << "; no one-bond HSQC row assigned " << counts.unassigned << " ("
+                  << share(counts.unassigned, counts.protonated) << "); no HSQC peak within "
+                  << tolerances[t] << " ppm after the case offset " << counts.unpaired << " ("
+                  << share(counts.unpaired, counts.protonated) << ")\n";
+        unassigned_rate = share(counts.unassigned, counts.protonated);
+        if (t == 1) {
+            unpaired_rate = share(counts.unpaired, counts.protonated);
+        }
+    }
+    return {unassigned_rate, unpaired_rate};
+}
+
+std::vector<Match> pubchem_matches(const std::vector<Candidate>& candidates) {
+    RecordsById by_id;
+    for (const auto& record : extract_records()) {
+        by_id.emplace(record.id, &record);
+    }
+    const std::string text = arise::test::join_chunks(arise::test::kNmrshiftdbPubchemMatchesChunks);
+    std::vector<Match> matches;
+    for (const auto line : split(text, '\n')) {
+        if (line.empty() || line.front() == '#') {
+            continue;
+        }
+        if (auto match = find_match(line, by_id, candidates)) {
+            matches.push_back(std::move(*match));
+        }
+    }
+    return matches;
+}
+
+std::string_view typing_name(Typing typing) {
+    switch (typing) {
+        case Typing::Edited:
+            return "edited HSQC";
+        case Typing::Plain:
+            return "plain HSQC";
+        case Typing::EditedIntegrals:
+            return "edited HSQC + integrals";
+        case Typing::Perfect:
+            return "perfect types";
+        case Typing::None:
+            return "no types";
+    }
+    return "";
+}
+
+// Scenarios 6 and 7 with missed cross peaks at `rate`, for three seeds.
+void add_missed_scenarios(std::vector<Scenario>& scenarios, const std::string& label, double rate) {
+    for (const std::uint32_t seed : {1U, 2U, 3U}) {
+        const std::string suffix = ", missed " + label + ", seed " + std::to_string(seed);
+        scenarios.push_back(
+            scenario("7 edited HSQC (no cross peak = unknown) + accepted sp2 and sp3" + suffix,
+                     Typing::Edited, false, true, rate, seed, true));
+        for (const auto typing : {Typing::Edited, Typing::Plain, Typing::EditedIntegrals}) {
+            scenarios.push_back(scenario("6 " + std::string{typing_name(typing)} + suffix, typing,
+                                         false, false, rate, seed));
+            scenarios.push_back(scenario(
+                "7 " + std::string{typing_name(typing)} + " (no cross peak = unknown)" + suffix,
+                typing, false, false, rate, seed, true));
+        }
+    }
+}
+#endif
+
+// A report, not a check (the HSQC plan, PR A): how much of what complete DEPT types buy
+// survives with what an HSQC can give, with and without missed cross peaks, and with
+// confirmed minimum counts instead of per-peak types. Run on demand, like the report above,
+// with --gtest_filter='*HsqcTypingValue*' (about 3 minutes in the release build).
+// Measured 2026-12-05 over 114 records (worst-case rank of the true structure, median / 90th
+// percentile; true structures Active):
+//   - complete DEPT types 38 / 203 (114); no types 340 / 2931 (114); no types with the
+//     accepted sp2 and sp3 counts 120 / 1875 (113);
+//   - edited HSQC 44 / 203; plain HSQC 135 / 817; edited HSQC with the safe integral rule
+//     41 / 203 (all 114), when no cross peak is ever missed;
+//   - BMRB: of 3,928 protonated 13C peaks, 74 (1.9%) have no one-bond HSQC row assigned, and
+//     219 (5.6%) no HSQC peak within 0.3 ppm once the case offset is removed. Missed at those
+//     rates, with "no cross peak" read as C, 82 to 110 of 114 true structures stay Active,
+//     depending on the seed and rate;
+//   - with "no cross peak" read as unknown, all 114 stay Active at either rate: edited HSQC
+//     102-132 / 848-1035; with the accepted sp2 and sp3 counts, 48-54 / 550-603 (113, as without
+//     HSQC);
+//   - a confirmed CH2 minimum instead of per-peak types: 227 / 1904, or 90 / 1427 with the
+//     accepted sp2 and sp3 counts.
+// Not modelled: a quaternary carbon picking up a neighbour's cross peak in a crowded region.
+TEST(CarbonFitReference, DISABLED_HsqcTypingValue) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
+#else
+    const auto [unassigned_rate, unpaired_rate] = print_bmrb_rates();
+    const auto candidates = oracle_candidates();
+    const auto matches = pubchem_matches(candidates);
+    ASSERT_GT(matches.size(), 50U);
+    std::vector<Scenario> scenarios = {
+        scenario("1 perfect types (DEPT-90 + DEPT-135)", Typing::Perfect),
+        scenario("  no types", Typing::None),
+        scenario("  no types + accepted sp2 and sp3", Typing::None, false, true),
+        scenario("2 edited HSQC / DEPT-135 only", Typing::Edited),
+        scenario("3 plain HSQC", Typing::Plain),
+        scenario("4 edited HSQC + 1H integrals (safe rule)", Typing::EditedIntegrals),
+        scenario("5 no types + confirmed CH2 minimum", Typing::None, true),
+        scenario("5 no types + confirmed CH2 minimum + accepted sp2 and sp3", Typing::None, true,
+                 true),
+        scenario("7 edited HSQC (no cross peak = unknown)", Typing::Edited, false, false, 0, 0,
+                 true),
+        scenario("7 plain HSQC (no cross peak = unknown)", Typing::Plain, false, false, 0, 0, true),
+        scenario("7 edited HSQC + integrals (no cross peak = unknown)", Typing::EditedIntegrals,
+                 false, false, 0, 0, true),
+        scenario("7 edited HSQC (no cross peak = unknown) + accepted sp2 and sp3", Typing::Edited,
+                 false, true, 0, 0, true),
+    };
+    add_missed_scenarios(scenarios, "unassigned", unassigned_rate);
+    add_missed_scenarios(scenarios, "unpaired at 0.3 ppm", unpaired_rate);
+    for (const auto& one : scenarios) {
+        const auto result = run_scenario(one, matches, candidates);
+        const auto& r = result.ranks;
+        std::cout << "[ hsqc ] " << one.name << ": " << r.size() << " records, active "
+                  << result.active << "; worst-case rank median " << r[r.size() / 2]
+                  << ", 90th percentile " << r[(r.size() * 9) / 10] << ", worst " << r.back()
+                  << "\n";
     }
 #endif
 }
