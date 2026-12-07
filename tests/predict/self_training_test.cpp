@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
@@ -227,6 +228,32 @@ TEST(SelfTraining, WritesAssignedRecordsInTheExtractFormat) {
     EXPECT_EQ(read[0].id, 42);
     EXPECT_EQ(read[0].shifts.size(), ethanol.atoms().size());
     EXPECT_EQ(read[0].shifts[first_carbon], std::optional{12.5});
+}
+
+// A whole-molecule fingerprint keeps NMRexp labels of a held-out molecule out of the table
+// that is measured on it (the engine-2 plan, P3, 2026-12-07).
+TEST(SelfTraining, StructureKeyIgnoresAtomOrder) {
+    const auto first = named("Toluene");
+    const auto second = named("Toluene (atom order 2)");
+    const auto key = arise::tools::structure_key(first);
+    EXPECT_EQ(key.size(), first.atoms().size());
+    EXPECT_TRUE(std::is_sorted(key.begin(), key.end()));
+    EXPECT_EQ(key, arise::tools::structure_key(second));
+}
+
+TEST(SelfTraining, StructureKeySeparatesDifferentMolecules) {
+    const std::vector<std::string_view> names = {
+        "Toluene", "P-Xylene", "Benzene", "Tetrahydrofuran", "2,3-Dihydrofuran", "Cyclohexane",
+    };
+    std::set<std::vector<std::uint64_t>> keys;
+    for (const auto name : names) {
+        keys.insert(arise::tools::structure_key(named(name)));
+    }
+    EXPECT_EQ(keys.size(), names.size());
+}
+
+TEST(SelfTraining, StructureKeyOfAnEmptyMoleculeIsEmpty) {
+    EXPECT_TRUE(arise::tools::structure_key(Molecule{}).empty());
 }
 
 }  // namespace

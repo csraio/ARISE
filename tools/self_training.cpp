@@ -1,9 +1,11 @@
 #include "self_training.hpp"
 
+#include "arise/chem/perception.hpp"
 #include "arise/io/number.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <sstream>
 
@@ -199,6 +201,18 @@ std::string to_extract_lines(std::span<const AssignedRecord> records) {
         out << '\n';
     }
     return out.str();
+}
+
+std::vector<std::uint64_t> structure_key(const chem::Molecule& molecule) {
+    const int radius = static_cast<int>(molecule.atoms().size());
+    const auto codes = chem::sphere_codes(molecule, radius);
+    std::vector<std::uint64_t> key;
+    key.reserve(codes.atoms());
+    for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
+        key.push_back(codes.code(atom, radius));
+    }
+    std::sort(key.begin(), key.end());
+    return key;
 }
 
 }  // namespace arise::tools
