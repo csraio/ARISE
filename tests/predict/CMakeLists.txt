@@ -1,4 +1,6 @@
 add_executable(arise_predict_tests
+    assignment_test.cpp
+    score_test.cpp
     shift_holdout_test.cpp
     shift_table_test.cpp)
 
