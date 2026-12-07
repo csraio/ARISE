@@ -1,4 +1,6 @@
 add_library(arise_predict
+    assignment.cpp
+    score.cpp
     shift_table.cpp)
 add_library(arise::predict ALIAS arise_predict)
 

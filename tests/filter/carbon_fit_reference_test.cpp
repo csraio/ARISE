@@ -18,6 +18,8 @@
 #include "arise/chem/perception.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/hybridization.hpp"
+#include "arise/predict/score.hpp"
+#include "arise/predict/shift_table.hpp"
 #include "bmrb_cases.hpp"
 #include "group_shifts.hpp"
 #include "reference_fixtures.hpp"
@@ -33,6 +35,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -900,6 +903,187 @@ TEST(CarbonFitReference, DISABLED_HsqcTypingValue) {
                   << result.active << "; worst-case rank median " << r[r.size() / 2]
                   << ", 90th percentile " << r[(r.size() * 9) / 10] << ", worst " << r.back()
                   << "\n";
+    }
+#endif
+}
+
+#ifndef __EMSCRIPTEN__
+// ---- Ranking by predicted 13C shifts (the engine-2 plan, P2, 2026-12-06) ---------------------
+
+// A shift table trained on the extract records of one ID parity, and the structures it saw
+// (all sphere codes at the widest radius, sorted), so a true structure is never scored by a
+// table that was trained on it.
+struct Trained {
+    arise::predict::ShiftTable table;
+    std::set<std::vector<std::uint64_t>> structures;
+};
+
+std::vector<std::uint64_t> structure_of(const arise::chem::Molecule& molecule) {
+    const int radius = static_cast<int>(molecule.atoms().size());
+    const auto codes = arise::chem::sphere_codes(molecule, radius);
+    std::vector<std::uint64_t> all;
+    all.reserve(codes.atoms());
+    for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
+        all.push_back(codes.code(atom, radius));
+    }
+    std::sort(all.begin(), all.end());
+    return all;
+}
+
+Trained train_on(long long parity) {
+    std::vector<arise::chem::Molecule> molecules;
+    std::vector<std::vector<std::optional<arise::core::Ppm>>> shifts;
+    Trained trained;
+    for (const auto& record : extract_records()) {
+        if (record.id % 2 != parity) {
+            continue;
+        }
+        auto molecule = arise::chem::parse_smiles(record.smiles);
+        if (!molecule || molecule.value().atoms().size() != record.shifts.size()) {
+            continue;
+        }
+        std::vector<std::optional<arise::core::Ppm>> mine;
+        mine.reserve(record.shifts.size());
+        for (const auto& shift : record.shifts) {
+            mine.push_back(shift ? std::optional{arise::core::Ppm{*shift}} : std::nullopt);
+        }
+        trained.structures.insert(structure_of(molecule.value()));
+        molecules.push_back(std::move(molecule).value());
+        shifts.push_back(std::move(mine));
+    }
+    std::vector<arise::predict::ShiftExample> examples;
+    examples.reserve(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        examples.push_back({.molecule = &molecules[i], .shifts = shifts[i]});
+    }
+    trained.table = arise::predict::ShiftTable::build(examples, 4);
+    return trained;
+}
+
+// The worst-case rank of the true structure among its PubChem candidates, ordered by the
+// predicted-13C score alone, and by the carbon fit's tier first, then the score.
+struct ScoredRanks {
+    std::size_t by_score = 0;
+    std::size_t by_tier_then_score = 0;
+};
+
+ScoredRanks scored_ranks(const std::vector<CarbonAssignment>& peaks,
+                         const std::vector<Candidate>& all, const Candidate& truth,
+                         const arise::predict::ShiftTable& table,
+                         const arise::predict::ScoreOptions& options) {
+    std::vector<std::pair<int, double>> keys;  // (tier, score) per candidate of the formula
+    std::optional<std::size_t> mine;
+    for (const auto& candidate : all) {
+        if (candidate.composition != truth.composition) {
+            continue;
+        }
+        if (candidate.smiles == truth.smiles) {
+            mine = keys.size();
+        }
+        const auto score = arise::predict::score_carbons(candidate.molecule, peaks, table, options);
+        const auto fit = arise::filter::check_carbon_fit(candidate.molecule, peaks);
+        EXPECT_TRUE(score && fit) << candidate.smiles;
+        keys.emplace_back(fit ? static_cast<int>(fit.value().verdict.tier) : 0,
+                          score ? score.value().score : options.cap);
+    }
+    ScoredRanks ranks{.by_score = 1, .by_tier_then_score = 1};
+    if (!mine) {
+        return ranks;
+    }
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (i != *mine) {
+            ranks.by_score += keys[i].second <= keys[*mine].second ? 1U : 0U;
+            ranks.by_tier_then_score += keys[i] <= keys[*mine] ? 1U : 0U;
+        }
+    }
+    return ranks;
+}
+
+std::string rank_summary(std::vector<std::size_t> ranks) {
+    std::sort(ranks.begin(), ranks.end());
+    const auto first = std::count(ranks.begin(), ranks.end(), std::size_t{1});
+    const auto top10 =
+        std::count_if(ranks.begin(), ranks.end(), [](std::size_t r) { return r <= 10; });
+    return std::to_string(ranks.size()) + " records: median " +
+           std::to_string(ranks[ranks.size() / 2]) + ", 90th percentile " +
+           std::to_string(ranks[(ranks.size() * 9) / 10]) + ", worst " +
+           std::to_string(ranks.back()) + "; first " + std::to_string(first) + ", top 10 " +
+           std::to_string(top10);
+}
+
+// The peaks of one typing scenario (the chemist's three-way comparison, 2026-12-06): full
+// DEPT types, the types an edited HSQC gives with "no cross peak = unknown", or none.
+std::vector<CarbonAssignment> peaks_for(const Match& match, Typing typing) {
+    const auto hydrogens = peak_hydrogens(match.molecule, *match.record);
+    auto peaks = match.peaks;
+    for (std::size_t i = 0; i < peaks.size() && i < hydrogens.size(); ++i) {
+        peaks[i].possible = typed(peaks[i].possible, hydrogens[i], typing, false, true);
+    }
+    return peaks;
+}
+#endif
+
+// A report, not a check (the engine-2 plan, P2): the true structure's worst-case rank among
+// its PubChem candidates when candidates are ordered by how well their predicted 13C shifts
+// match the record's peaks, alone or after the carbon fit's tier. Two-fold: records with odd
+// IDs are scored by a table trained on even IDs and the reverse, and a record whose structure
+// the table saw is left out. Three typings: full DEPT, edited HSQC (no cross peak =
+// unknown), none; and, with full DEPT, other caps. Run on demand with
+// --gtest_filter='*PubChemRanksWithPredictedShifts*' (about a minute in the release build).
+// Measured 2026-12-06 over 114 records with the default ScoreOptions (cap 12), carbon-fit tier
+// then score (median / 90th percentile / worst rank; ranked first; in the top 10):
+//   - full DEPT: 1 / 6 / 21; 67; 108 (the carbon fit alone: 38 / 203 / 282);
+//   - edited HSQC, no cross peak = unknown: 1 / 14 / 95; 61; 98;
+//   - no types: 4 / 57 / 637; 35; 76.
+// Caps 3, 5, 8 rank worse (first 63, 66, 67; worst 95, 62, 47); cap 20 equals cap 12.
+TEST(CarbonFitReference, DISABLED_PubChemRanksWithPredictedShifts) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
+#else
+    const std::array<Trained, 2> tables = {train_on(0), train_on(1)};
+    const auto candidates = oracle_candidates();
+    const auto matches = pubchem_matches(candidates);
+    std::vector<const Match*> scored;
+    for (const auto& match : matches) {
+        const auto& trained = tables[static_cast<std::size_t>(1 - (match.record->id % 2))];
+        if (!trained.structures.contains(structure_of(match.molecule))) {
+            scored.push_back(&match);
+        }
+    }
+    std::cout << "[ predicted 13C ] " << scored.size() << " of " << matches.size()
+              << " records scored (the rest: structure in the scoring table's training half)\n";
+    ASSERT_GT(scored.size(), 50U);
+    const std::array<std::pair<const char*, Typing>, 3> typings = {
+        std::pair{"full DEPT", Typing::Perfect},
+        std::pair{"edited HSQC (no cross peak = unknown)", Typing::Edited},
+        std::pair{"no types", Typing::None},
+    };
+    for (const auto& [label, typing] : typings) {
+        std::vector<std::size_t> alone;
+        std::vector<std::size_t> tiered;
+        for (const auto* match : scored) {
+            const auto& table = tables[static_cast<std::size_t>(1 - (match->record->id % 2))].table;
+            const auto ranks = scored_ranks(peaks_for(*match, typing), candidates, *match->truth,
+                                            table, arise::predict::ScoreOptions{});
+            alone.push_back(ranks.by_score);
+            tiered.push_back(ranks.by_tier_then_score);
+        }
+        std::cout << "[ predicted 13C ] " << label << ", score alone: " << rank_summary(alone)
+                  << "\n[ predicted 13C ] " << label
+                  << ", carbon-fit tier then score: " << rank_summary(tiered) << "\n";
+    }
+    for (const double cap : {3.0, 5.0, 8.0, 20.0}) {
+        arise::predict::ScoreOptions options;
+        options.cap = cap;
+        std::vector<std::size_t> tiered;
+        for (const auto* match : scored) {
+            const auto& table = tables[static_cast<std::size_t>(1 - (match->record->id % 2))].table;
+            tiered.push_back(scored_ranks(peaks_for(*match, Typing::Perfect), candidates,
+                                          *match->truth, table, options)
+                                 .by_tier_then_score);
+        }
+        std::cout << "[ predicted 13C ] full DEPT, cap " << cap
+                  << ", carbon-fit tier then score: " << rank_summary(tiered) << "\n";
     }
 #endif
 }

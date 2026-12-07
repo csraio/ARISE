@@ -9,6 +9,7 @@
 
 #include "arise/chem/molecule.hpp"
 #include "arise/chem/perception.hpp"
+#include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
 #include "group_shifts.hpp"
 #include "reference_fixtures.hpp"
@@ -150,31 +151,63 @@ void print_grid(const std::vector<const Record*>& tests, const arise::predict::S
     }
 }
 
+// The even-ID records as training examples, and the odd-ID records whose structure no
+// even-ID record shares as tests; with the number of odd-ID records left out.
+struct Split {
+    std::vector<arise::predict::ShiftExample> training;
+    std::vector<const Record*> tests;
+    std::size_t overlapping = 0;
+};
+
+Split split_records(const std::vector<Record>& records) {
+    Split split;
+    std::set<std::vector<std::uint64_t>> seen;
+    for (const auto& record : records) {
+        if (record.id % 2 == 0) {
+            split.training.push_back({.molecule = &record.molecule, .shifts = record.shifts});
+            seen.insert(record.structure);
+        }
+    }
+    for (const auto& record : records) {
+        if (record.id % 2 == 0) {
+            continue;
+        }
+        if (seen.contains(record.structure)) {
+            ++split.overlapping;
+        } else {
+            split.tests.push_back(&record);
+        }
+    }
+    return split;
+}
+
+// Prints the defaults' accuracy by matched radius and checks it against the measurement;
+// score_carbons' default expected errors must be these per-radius errors.
+void check_defaults(const Accuracy& chosen) {
+    std::cout << "[ 13C holdout ] defaults: predicted " << chosen.predicted << "/" << chosen.carbons
+              << ", MAE " << chosen.mae << " ppm; by widest matched radius:";
+    for (std::size_t radius = 0; radius < chosen.by_radius.size(); ++radius) {
+        std::cout << " " << radius << ": " << chosen.by_radius[radius].size() << " carbons, MAE "
+                  << mean_of(chosen.by_radius[radius]) << ";";
+    }
+    std::cout << "\n";
+    EXPECT_GE(chosen.predicted, kMeasuredPredicted);
+    EXPECT_LE(chosen.mae, kMeasuredMae + 0.0001);
+    const auto& expected = arise::predict::ScoreOptions{}.expected_error;
+    ASSERT_EQ(expected.size(), chosen.by_radius.size());
+    for (std::size_t radius = 0; radius < expected.size(); ++radius) {
+        EXPECT_NEAR(expected[radius].value(), mean_of(chosen.by_radius[radius]), 0.0001)
+            << "radius " << radius;
+    }
+}
+
 TEST(CarbonShiftHoldout, PredictsTheOddIdsAtTheMeasuredError) {
 #ifdef __EMSCRIPTEN__
     GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
 #endif
     const std::string extract = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
     const auto records = read_records(arise::tools::parse_shift_extract(extract));
-    std::vector<arise::predict::ShiftExample> training;
-    std::set<std::vector<std::uint64_t>> seen;
-    for (const auto& record : records) {
-        if (record.id % 2 == 0) {
-            training.push_back({.molecule = &record.molecule, .shifts = record.shifts});
-            seen.insert(record.structure);
-        }
-    }
-    std::vector<const Record*> tests;
-    std::size_t overlapping = 0;
-    for (const auto& record : records) {
-        if (record.id % 2 != 0) {
-            if (seen.contains(record.structure)) {
-                ++overlapping;
-            } else {
-                tests.push_back(&record);
-            }
-        }
-    }
+    const auto [training, tests, overlapping] = split_records(records);
     const auto table = arise::predict::ShiftTable::build(training, kTableRadius);
     std::size_t entries = 0;
     for (int radius = 0; radius <= kTableRadius; ++radius) {
@@ -186,16 +219,8 @@ TEST(CarbonShiftHoldout, PredictsTheOddIdsAtTheMeasuredError) {
               << table.write().size() << " bytes\n";
     print_grid(tests, table);
     const auto chosen = measure(tests, table, {});
-    std::cout << "[ 13C holdout ] defaults: predicted " << chosen.predicted << "/" << chosen.carbons
-              << ", MAE " << chosen.mae << " ppm; by widest matched radius:";
-    for (std::size_t radius = 0; radius < chosen.by_radius.size(); ++radius) {
-        std::cout << " " << radius << ": " << chosen.by_radius[radius].size() << " carbons, MAE "
-                  << mean_of(chosen.by_radius[radius]) << ";";
-    }
-    std::cout << "\n";
     EXPECT_GT(tests.size(), 10000U);
-    EXPECT_GE(chosen.predicted, kMeasuredPredicted);
-    EXPECT_LE(chosen.mae, kMeasuredMae + 0.0001);
+    check_defaults(chosen);
 }
 
 }  // namespace

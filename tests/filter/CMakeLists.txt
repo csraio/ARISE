@@ -11,6 +11,7 @@ add_executable(arise_filter_tests
 target_link_libraries(arise_filter_tests
     PRIVATE
         arise::filter
+        arise::predict
         arise_group_shifts
         arise_test_fixtures
         GTest::gtest_main)
