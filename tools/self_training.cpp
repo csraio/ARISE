@@ -182,9 +182,12 @@ std::string to_extract_lines(std::span<const AssignedRecord> records) {
     std::ostringstream out;
     for (const auto& record : records) {
         out << record.number << '\t' << record.smiles;
+        out << '\t';
         for (std::size_t atom = 0; atom < record.shifts.size(); ++atom) {
             const auto& shift = record.shifts[atom];
-            out << '\t';
+            if (atom > 0) {
+                out << ' ';
+            }
             if (record.molecule.atoms()[atom].element != chem::Element::C) {
                 out << '.';
             } else if (shift.has_value()) {

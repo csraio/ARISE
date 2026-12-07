@@ -223,6 +223,34 @@ TEST(ShiftTable, ReadRejectsCodesOutOfOrderAndEntriesSeenByNoMolecule) {
     EXPECT_FALSE(ShiftTable::read(table(1, 2, 0)));  // no molecule
 }
 
+TEST(ShiftTable, FilledFromAddsOnlyTheCodesTheTableLacks) {
+    // Toluene at 25 ppm fills first; benzene at 10 ppm only fills the gaps. Benzene's ring
+    // carbon looks like toluene's at radius 0 (kept at 25), but at radius 4 every toluene ring
+    // carbon sees the substituted carbon, so benzene's code there is new (added at 10).
+    const auto toluene = toluene_table();
+    const auto benzene_molecule = named("Benzene");
+    const auto shifts = carbons_at(benzene_molecule, 10.0);
+    const std::vector<ShiftExample> examples = {{.molecule = &benzene_molecule, .shifts = shifts}};
+    const auto benzene = ShiftTable::build(examples, 6);
+    const auto filled = toluene.filled_from(benzene);
+    EXPECT_EQ(filled.max_radius(), toluene.max_radius());
+    EXPECT_EQ(filled.find(0, code_of(benzene_molecule, 0, 0)),
+              toluene.find(0, code_of(benzene_molecule, 0, 0)));
+    EXPECT_EQ(filled.find(4, code_of(benzene_molecule, 0, 4)),
+              benzene.find(4, code_of(benzene_molecule, 0, 4)));
+    EXPECT_FALSE(toluene.find(4, code_of(benzene_molecule, 0, 4)));
+    EXPECT_EQ(filled.entries(4), toluene.entries(4) + 1);
+    EXPECT_EQ(filled.entries(5), 0U);                    // radii past this table's are not taken
+    const auto read = ShiftTable::read(filled.write());  // still strictly ascending
+    ASSERT_TRUE(read) << read.error().message;
+    EXPECT_EQ(read.value(), filled);
+}
+
+TEST(ShiftTable, FilledFromAnEmptyTableChangesNothing) {
+    const auto toluene = toluene_table();
+    EXPECT_EQ(toluene.filled_from(ShiftTable{}), toluene);
+}
+
 TEST(PredictCarbonShifts, ATrainingMoleculeMatchesAtTheWidestRadius) {
     const auto toluene = named("Toluene");
     const auto predictions =
