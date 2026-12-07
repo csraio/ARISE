@@ -18,8 +18,10 @@
 #include "arise/chem/perception.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/hybridization.hpp"
+#include "arise/io/pubchem.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
+#include "benchmark_fixtures.hpp"
 #include "bmrb_cases.hpp"
 #include "group_shifts.hpp"
 #include "reference_fixtures.hpp"
@@ -44,6 +46,19 @@
 
 namespace {
 
+// Also used by BenchmarkData, which runs under wasm too.
+std::vector<std::string_view> split(std::string_view text, char separator) {
+    std::vector<std::string_view> parts;
+    while (true) {
+        const auto end = text.find(separator);
+        parts.push_back(text.substr(0, end));
+        if (end == std::string_view::npos) {
+            return parts;
+        }
+        text = text.substr(end + 1);
+    }
+}
+
 #ifndef __EMSCRIPTEN__  // the helpers below serve tests that do not run under wasm
 
 // The share of fully assigned nmrshiftdb2 records whose true structure check_carbon_fit
@@ -66,18 +81,6 @@ using arise::filter::CarbonFit;
 using arise::filter::Tier;
 using arise::nmr1d::CarbonAssignment;
 using arise::nmr1d::CarbonTypeSet;
-
-std::vector<std::string_view> split(std::string_view text, char separator) {
-    std::vector<std::string_view> parts;
-    while (true) {
-        const auto end = text.find(separator);
-        parts.push_back(text.substr(0, end));
-        if (end == std::string_view::npos) {
-            return parts;
-        }
-        text = text.substr(end + 1);
-    }
-}
 
 // The record's peak list, or none when a carbon has no assigned shift.
 std::optional<std::vector<CarbonAssignment>> observed_peaks(
@@ -1083,6 +1086,279 @@ TEST(CarbonFitReference, DISABLED_PubChemRanksWithPredictedShifts) {
                                  .by_tier_then_score);
         }
         std::cout << "[ predicted 13C ] full DEPT, cap " << cap
+                  << ", carbon-fit tier then score: " << rank_summary(tiered) << "\n";
+    }
+#endif
+}
+
+// ---- The fresh P2b benchmark (the chemist's rule, 2026-12-06) -------------------------------
+
+// Each kept formula's candidates section of tests/data/benchmark (benchmark_fixtures.hpp),
+// by formula.
+std::map<std::string, std::string, std::less<>> benchmark_sections() {
+    const std::string text = arise::test::join_chunks(arise::test::kBenchmarkCandidatesChunks);
+    std::map<std::string, std::string, std::less<>> sections;
+    std::string* current = nullptr;
+    for (const auto line : split(text, '\n')) {
+        if (line.starts_with("## ")) {
+            current = &sections[std::string{line.substr(3)}];
+        } else if (current != nullptr && !line.empty()) {
+            current->append(line).push_back('\n');
+        }
+    }
+    return sections;
+}
+
+// The (CID, SMILES) data lines of a candidates section.
+std::vector<std::pair<std::string_view, std::string_view>> section_rows(std::string_view section) {
+    std::vector<std::pair<std::string_view, std::string_view>> rows;
+    for (const auto line : split(section, '\n')) {
+        if (!line.empty() && line.front() != '#') {
+            const auto tab = line.find('\t');
+            rows.emplace_back(line.substr(0, tab), tab == std::string_view::npos
+                                                       ? std::string_view{}
+                                                       : line.substr(tab + 1));
+        }
+    }
+    return rows;
+}
+
+// The formulas picked.tsv kept, in walking order.
+std::vector<std::string> kept_formulas() {
+    const std::string text = arise::test::join_chunks(arise::test::kBenchmarkPickedChunks);
+    std::vector<std::string> kept;
+    for (const auto line : split(text, '\n')) {
+        const auto fields = split(line, '\t');
+        if (!line.empty() && line.front() != '#' && fields.size() == 4 &&
+            fields[3].starts_with("kept")) {
+            kept.emplace_back(fields[1]);
+        }
+    }
+    return kept;
+}
+
+struct BenchmarkMatch {
+    long long id = 0;
+    std::string formula;
+    std::string smiles;
+};
+
+std::vector<BenchmarkMatch> benchmark_matches() {
+    const std::string text = arise::test::join_chunks(arise::test::kBenchmarkMatchesChunks);
+    std::vector<BenchmarkMatch> matches;
+    for (const auto line : split(text, '\n')) {
+        if (line.empty() || line.front() == '#') {
+            continue;
+        }
+        const auto fields = split(line, '\t');
+        EXPECT_EQ(fields.size(), 3U) << line;
+        if (fields.size() == 3) {
+            matches.push_back({
+                .id = std::stoll(std::string{fields[0]}),
+                .formula = std::string{fields[1]},
+                .smiles = std::string{fields[2]},
+            });
+        }
+    }
+    return matches;
+}
+
+// One candidates section: its header's distinct count matches its lines, CIDs ascend, and
+// no SMILES repeats.
+void expect_section_consistent(const std::string& formula, std::string_view section) {
+    const auto rows = section_rows(section);
+    const auto marker = section.find(" rows, ");
+    ASSERT_NE(marker, std::string_view::npos) << formula;
+    const auto distinct = std::stoul(std::string{section.substr(marker + 7)});
+    EXPECT_EQ(rows.size(), distinct) << formula;
+    std::set<std::string_view> seen;
+    long long previous = 0;
+    for (const auto& [cid, smiles] : rows) {
+        const long long value = std::stoll(std::string{cid});
+        EXPECT_GT(value, previous) << formula << " CID " << cid;
+        previous = value;
+        EXPECT_TRUE(seen.insert(smiles).second) << formula << " repeats " << smiles;
+    }
+}
+
+// Every row of matches.tsv names a kept formula and one of its candidates' SMILES.
+void expect_matches_are_candidates(
+    const std::map<std::string, std::string, std::less<>>& sections) {
+    std::map<std::string, std::set<std::string_view>, std::less<>> smiles_of;
+    for (const auto& [formula, section] : sections) {
+        for (const auto& [cid, smiles] : section_rows(section)) {
+            smiles_of[formula].insert(smiles);
+        }
+    }
+    const auto matches = benchmark_matches();
+    EXPECT_GT(matches.size(), 1000U);
+    for (const auto& match : matches) {
+        const auto found = smiles_of.find(match.formula);
+        const bool listed = found != smiles_of.end() && found->second.contains(match.smiles);
+        EXPECT_TRUE(listed) << match.id << " " << match.formula << " " << match.smiles;
+    }
+}
+
+TEST(BenchmarkData, FiftyKeptFormulasEachWithItsCandidatesAndMatches) {
+    const auto kept = kept_formulas();
+    const auto sections = benchmark_sections();
+    ASSERT_EQ(kept.size(), 50U);
+    EXPECT_EQ(sections.size(), kept.size());
+    for (const auto& formula : kept) {
+        const auto found = sections.find(formula);
+        ASSERT_NE(found, sections.end()) << formula;
+        expect_section_consistent(formula, found->second);
+    }
+    expect_matches_are_candidates(sections);
+}
+
+#ifndef __EMSCRIPTEN__
+// A formula's candidates as the web page would have them: PubChem's CSV cleaned by
+// io::import_pubchem_csv, then read by ARISE's SMILES reader.
+std::vector<Candidate> cleaned_candidates(std::string_view section) {
+    std::string csv = "\"CID\",\"ConnectivitySMILES\"\n";
+    for (const auto& [cid, smiles] : section_rows(section)) {
+        csv.append(cid).append(",\"").append(smiles).append("\"\n");
+    }
+    const auto imported = arise::io::import_pubchem_csv(csv);
+    EXPECT_TRUE(imported) << (imported ? "" : imported.error().message);
+    std::vector<Candidate> candidates;
+    if (!imported) {
+        return candidates;
+    }
+    for (const auto& entry : imported.value().candidates) {
+        auto parsed = arise::chem::parse_smiles(entry.smiles);
+        if (parsed) {
+            auto counts = composition(parsed.value());
+            candidates.push_back({
+                .smiles = entry.smiles,
+                .molecule = std::move(parsed).value(),
+                .composition = std::move(counts),
+            });
+        }
+    }
+    return candidates;
+}
+
+// Counts of benchmark records that could not be scored, by reason.
+struct Skipped {
+    std::size_t outside_extract = 0;
+    std::size_t partly_assigned = 0;
+    std::size_t cleaned_away = 0;
+    std::size_t seen_in_training = 0;
+};
+
+// A benchmark record that can be scored, with its formula's candidates.
+struct BenchmarkRecord {
+    Match match;
+    const std::vector<Candidate>* candidates = nullptr;
+};
+
+// The benchmark records that can be scored; their truths point into `by_formula`.
+std::vector<BenchmarkRecord> benchmark_records(
+    const std::map<std::string, std::vector<Candidate>, std::less<>>& by_formula,
+    const std::array<Trained, 2>& tables, Skipped& skipped) {
+    RecordsById by_id;
+    for (const auto& record : extract_records()) {
+        by_id.emplace(record.id, &record);
+    }
+    std::vector<BenchmarkRecord> records;
+    for (const auto& match : benchmark_matches()) {
+        const auto record = by_id.find(match.id);
+        const auto formula = by_formula.find(match.formula);
+        if (record == by_id.end() || formula == by_formula.end()) {
+            ++skipped.outside_extract;
+            continue;
+        }
+        auto molecule = arise::chem::parse_smiles(record->second->smiles);
+        auto peaks = molecule ? observed_peaks(molecule.value(), *record->second) : std::nullopt;
+        if (!peaks) {
+            ++skipped.partly_assigned;
+            continue;
+        }
+        const auto& candidates = formula->second;
+        const auto truth =
+            std::find_if(candidates.begin(), candidates.end(),
+                         [&](const Candidate& c) { return c.smiles == match.smiles; });
+        if (truth == candidates.end()) {
+            ++skipped.cleaned_away;
+            continue;
+        }
+        const auto& trained = tables[static_cast<std::size_t>(1 - (match.id % 2))];
+        if (trained.structures.contains(structure_of(molecule.value()))) {
+            ++skipped.seen_in_training;
+            continue;
+        }
+        records.push_back({
+            .match =
+                Match{
+                    .record = record->second,
+                    .molecule = std::move(molecule).value(),
+                    .peaks = std::move(*peaks),
+                    .truth = &*truth,
+                },
+            .candidates = &candidates,
+        });
+    }
+    return records;
+}
+#endif
+
+// The confirmation report of the fresh P2b benchmark (the chemist's rule, 2026-12-06): the
+// 50 formulas of tests/data/benchmark, none used for tuning, scored once with the defaults
+// frozen (ScoreOptions{}: cap 12, the measured expected errors), two-fold as
+// DISABLED_PubChemRanksWithPredictedShifts. Candidates are cleaned as the web page cleans
+// them. Run on demand with --gtest_filter='*FreshBenchmarkRanks*' (about 7 minutes in the
+// release build). Run once on 2026-12-07 (data fetched that day), 894 records scored (147 left
+// out: a carbon without an assigned shift; 28: structure in the scoring table's training
+// half). Median / 90th percentile / worst rank; ranked first; in the top 10:
+//   - carbon fit alone, full DEPT: 45 / 230 / 955; 12; 163;
+//   - full DEPT, tier then score: 1 / 8 / 262; 495; 826 (on the 114 tuning records: 67 and
+//     108 of 114);
+//   - edited HSQC (no cross peak = unknown): 2 / 26 / 1326; 408; 706;
+//   - no types: 6 / 108 / 2376; 229; 517.
+TEST(CarbonFitReference, DISABLED_FreshBenchmarkRanksWithPredictedShifts) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
+#else
+    const std::array<Trained, 2> tables = {train_on(0), train_on(1)};
+    std::map<std::string, std::vector<Candidate>, std::less<>> by_formula;
+    for (const auto& [formula, section] : benchmark_sections()) {
+        by_formula.emplace(formula, cleaned_candidates(section));
+    }
+    Skipped skipped;
+    const auto records = benchmark_records(by_formula, tables, skipped);
+    std::cout << "[ fresh benchmark ] " << by_formula.size() << " formulas, " << records.size()
+              << " records scored; not scored: " << skipped.outside_extract
+              << " outside the extract, " << skipped.partly_assigned << " partly assigned, "
+              << skipped.cleaned_away << " removed by cleaning, " << skipped.seen_in_training
+              << " structure in the scoring table's training half\n";
+    ASSERT_GT(records.size(), 500U);
+    std::vector<std::size_t> fit_only;
+    for (const auto& record : records) {
+        const auto place = place_of(record.match.peaks, *record.candidates, *record.match.truth);
+        fit_only.push_back(place.ahead + place.level + 1);
+    }
+    std::cout << "[ fresh benchmark ] carbon fit alone, full DEPT: " << rank_summary(fit_only)
+              << "\n";
+    const std::array<std::pair<const char*, Typing>, 3> typings = {
+        std::pair{"full DEPT", Typing::Perfect},
+        std::pair{"edited HSQC (no cross peak = unknown)", Typing::Edited},
+        std::pair{"no types", Typing::None},
+    };
+    for (const auto& [label, typing] : typings) {
+        std::vector<std::size_t> alone;
+        std::vector<std::size_t> tiered;
+        for (const auto& record : records) {
+            const auto& match = record.match;
+            const auto& table = tables[static_cast<std::size_t>(1 - (match.record->id % 2))].table;
+            const auto ranks = scored_ranks(peaks_for(match, typing), *record.candidates,
+                                            *match.truth, table, arise::predict::ScoreOptions{});
+            alone.push_back(ranks.by_score);
+            tiered.push_back(ranks.by_tier_then_score);
+        }
+        std::cout << "[ fresh benchmark ] " << label << ", score alone: " << rank_summary(alone)
+                  << "\n[ fresh benchmark ] " << label
                   << ", carbon-fit tier then score: " << rank_summary(tiered) << "\n";
     }
 #endif
