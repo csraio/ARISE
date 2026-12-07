@@ -968,14 +968,18 @@ Trained train_on(long long parity) {
 struct ScoredRanks {
     std::size_t by_score = 0;
     std::size_t by_tier_then_score = 0;
+    // The best (tier, score) among all candidates: what ARISE sees without knowing the truth.
+    std::pair<int, double> best;
 };
 
-ScoredRanks scored_ranks(const std::vector<CarbonAssignment>& peaks,
-                         const std::vector<Candidate>& all, const Candidate& truth,
-                         const arise::predict::ShiftTable& table,
-                         const arise::predict::ScoreOptions& options) {
-    std::vector<std::pair<int, double>> keys;  // (tier, score) per candidate of the formula
-    std::optional<std::size_t> mine;
+// The (tier, score) of every candidate of the truth's formula; `mine` gets the truth's index.
+std::vector<std::pair<int, double>> candidate_keys(const std::vector<CarbonAssignment>& peaks,
+                                                   const std::vector<Candidate>& all,
+                                                   const Candidate& truth,
+                                                   const arise::predict::ShiftTable& table,
+                                                   const arise::predict::ScoreOptions& options,
+                                                   std::optional<std::size_t>& mine) {
+    std::vector<std::pair<int, double>> keys;
     for (const auto& candidate : all) {
         if (candidate.composition != truth.composition) {
             continue;
@@ -989,7 +993,21 @@ ScoredRanks scored_ranks(const std::vector<CarbonAssignment>& peaks,
         keys.emplace_back(fit ? static_cast<int>(fit.value().verdict.tier) : 0,
                           score ? score.value().score : options.cap);
     }
-    ScoredRanks ranks{.by_score = 1, .by_tier_then_score = 1};
+    return keys;
+}
+
+ScoredRanks scored_ranks(const std::vector<CarbonAssignment>& peaks,
+                         const std::vector<Candidate>& all, const Candidate& truth,
+                         const arise::predict::ShiftTable& table,
+                         const arise::predict::ScoreOptions& options) {
+    std::optional<std::size_t> mine;
+    const auto keys = candidate_keys(peaks, all, truth, table, options, mine);
+    ScoredRanks ranks{
+        .by_score = 1,
+        .by_tier_then_score = 1,
+        .best =
+            keys.empty() ? std::pair{0, options.cap} : *std::min_element(keys.begin(), keys.end()),
+    };
     if (!mine) {
         return ranks;
     }
@@ -1360,6 +1378,268 @@ TEST(CarbonFitReference, DISABLED_FreshBenchmarkRanksWithPredictedShifts) {
         std::cout << "[ fresh benchmark ] " << label << ", score alone: " << rank_summary(alone)
                   << "\n[ fresh benchmark ] " << label
                   << ", carbon-fit tier then score: " << rank_summary(tiered) << "\n";
+    }
+#endif
+}
+
+#ifndef __EMSCRIPTEN__
+// ---- HSQC realism (the chemist's decision, 2026-12-06) -------------------------------------
+// The safe edited-HSQC route (no cross peak = unknown) ranked well with perfect HSQC data. Two
+// real errors were not modelled: a quaternary carbon picking up a neighbour's cross peak where
+// 13C peaks crowd, and the CH2 sign set the wrong way round. These measure both.
+
+// A case's HSQC-to-13C offset found without assignments, as ARISE would have to: the median gap
+// between each HSQC peak and the 13C peak nearest it in the 13C dimension.
+// The signed gap from `shift` to the nearest of `carbon`'s 13C shifts; empty if none.
+std::optional<double> nearest_carbon_gap(double shift,
+                                         const std::vector<arise::test::BmrbPeak>& carbon) {
+    std::optional<double> nearest;
+    double best = 0;
+    for (const auto& peak : carbon) {
+        if (!peak.c_shift.has_value()) {
+            continue;
+        }
+        const double gap = shift - *peak.c_shift;
+        if (!nearest.has_value() || std::abs(gap) < best) {
+            nearest = gap;
+            best = std::abs(gap);
+        }
+    }
+    return nearest;
+}
+
+double blind_offset(const std::vector<arise::test::BmrbPeak>& carbon,
+                    const std::vector<arise::test::BmrbPeak>& hsqc) {
+    std::vector<double> gaps;
+    for (const auto& row : hsqc) {
+        if (!row.c_shift.has_value()) {
+            continue;
+        }
+        if (const auto gap = nearest_carbon_gap(*row.c_shift, carbon)) {
+            gaps.push_back(*gap);
+        }
+    }
+    if (gaps.empty()) {
+        return 0;
+    }
+    std::sort(gaps.begin(), gaps.end());
+    return gaps[gaps.size() / 2];
+}
+
+// BMRB 13C peaks by what their assigned carbons carry, at one pairing tolerance.
+struct RealismCounts {
+    std::size_t protonated = 0;  // every assigned carbon has H
+    std::size_t missed = 0;      // ... with no HSQC peak within the tolerance
+    std::size_t quaternary = 0;  // no assigned carbon has H
+    std::size_t picked_up = 0;   // ... with an HSQC peak within the tolerance (real data)
+    std::size_t crowded = 0;     // ... with a protonated 13C peak within the tolerance
+    std::size_t both = 0;        // ... both of the last two
+};
+
+// Whether every assigned carbon of `peak` has (true) or lacks (false) hydrogens; empty if
+// mixed or unknown.
+std::optional<bool> carries_hydrogens(const arise::test::BmrbCase& one,
+                                      const arise::test::BmrbPeak& peak) {
+    if (!peak.c_shift.has_value() || peak.c_atoms.empty()) {
+        return std::nullopt;
+    }
+    std::size_t with = 0;
+    for (const auto atom : peak.c_atoms) {
+        if (one.hydrogens[atom] < 0) {
+            return std::nullopt;
+        }
+        with += one.hydrogens[atom] > 0 ? 1U : 0U;
+    }
+    if (with == peak.c_atoms.size()) {
+        return true;
+    }
+    return with == 0 ? std::optional{false} : std::nullopt;
+}
+
+void count_case(const arise::test::BmrbCase& one, double tolerance, RealismCounts& counts) {
+    const auto carbon = one.list("13C");
+    const auto hsqc = one.list("HSQC");
+    if (carbon.empty() || hsqc.empty()) {
+        return;
+    }
+    const double offset = blind_offset(carbon, hsqc);
+    for (const auto& peak : carbon) {
+        const auto kind = carries_hydrogens(one, peak);
+        if (!kind.has_value() || !peak.c_shift.has_value()) {
+            continue;
+        }
+        const double shift = *peak.c_shift;
+        const bool cross = std::any_of(hsqc.begin(), hsqc.end(), [&](const auto& row) {
+            return row.c_shift.has_value() && std::abs(*row.c_shift - offset - shift) <= tolerance;
+        });
+        if (*kind) {
+            ++counts.protonated;
+            counts.missed += cross ? 0U : 1U;
+            continue;
+        }
+        const bool crowded = std::any_of(carbon.begin(), carbon.end(), [&](const auto& other) {
+            return &other != &peak && other.c_shift.has_value() &&
+                   carries_hydrogens(one, other) == std::optional{true} &&
+                   std::abs(*other.c_shift - shift) <= tolerance;
+        });
+        ++counts.quaternary;
+        counts.picked_up += cross ? 1U : 0U;
+        counts.crowded += crowded ? 1U : 0U;
+        counts.both += cross && crowded ? 1U : 0U;
+    }
+}
+
+RealismCounts bmrb_realism(double tolerance) {
+    RealismCounts counts;
+    for (const auto& one : arise::test::bmrb_cases()) {
+        count_case(one, tolerance, counts);
+    }
+    return counts;
+}
+
+// The edited-HSQC class of protonated types: CH and CH3 share a sign, CH2 has the other;
+// `flipped` swaps them, as a CH2 sign set the wrong way round would.
+CarbonTypeSet edited_of(CarbonTypeSet truth, bool flipped) {
+    using arise::nmr1d::CarbonType;
+    const bool odd = truth.contains(CarbonType::CH) || truth.contains(CarbonType::CH3);
+    const bool even = truth.contains(CarbonType::CH2);
+    const bool as_odd = flipped ? even : odd;
+    const bool as_even = flipped ? odd : even;
+    CarbonTypeSet set;
+    if (as_odd) {
+        set = set | CarbonTypeSet{CarbonType::CH, CarbonType::CH3};
+    }
+    if (as_even) {
+        set = set | CarbonTypeSet{CarbonType::CH2};
+    }
+    return set;
+}
+
+bool is_protonated(CarbonTypeSet set) {
+    using arise::nmr1d::CarbonType;
+    return set.contains(CarbonType::CH) || set.contains(CarbonType::CH2) ||
+           set.contains(CarbonType::CH3);
+}
+
+// The record's peaks typed as a real edited HSQC would type them under the safe rule:
+// a protonated carbon whose cross peak is `missed` is unknown; a quaternary carbon is unknown
+// unless a protonated peak lies within `tolerance` of it, in which case it takes the nearest
+// such peak's class (a neighbour's cross peak picked up).
+std::vector<CarbonAssignment> realistic_hsqc_peaks(const Match& match, double tolerance,
+                                                   const std::vector<bool>& missed, bool flipped) {
+    auto peaks = match.peaks;
+    for (std::size_t i = 0; i < peaks.size(); ++i) {
+        const auto truth = match.peaks[i].possible;
+        if (is_protonated(truth)) {
+            peaks[i].possible = missed[i] ? CarbonTypeSet::all() : edited_of(truth, flipped);
+            continue;
+        }
+        std::optional<std::size_t> nearest;
+        for (std::size_t j = 0; j < peaks.size(); ++j) {
+            const double gap =
+                std::abs(match.peaks[j].shift.value() - match.peaks[i].shift.value());
+            const bool closer =
+                !nearest.has_value() ||
+                gap < std::abs(match.peaks[*nearest].shift.value() - match.peaks[i].shift.value());
+            if (j != i && is_protonated(match.peaks[j].possible) && gap <= tolerance && closer) {
+                nearest = j;
+            }
+        }
+        peaks[i].possible = nearest.has_value() ? edited_of(match.peaks[*nearest].possible, flipped)
+                                                : CarbonTypeSet::all();
+    }
+    return peaks;
+}
+
+// Which protonated peaks of the record miss their cross peak, drawn at `rate` with a seed
+// fixed by the record, so every run sees the same draws.
+std::vector<bool> missed_cross_peaks(const Match& match, double rate) {
+    std::mt19937 draws{static_cast<std::uint32_t>(match.record->id)};
+    const auto below = static_cast<std::uint64_t>(rate * 4294967296.0);
+    std::vector<bool> missed(match.peaks.size(), false);
+    for (std::size_t i = 0; i < missed.size(); ++i) {
+        missed[i] = is_protonated(match.peaks[i].possible) && draws() < below;
+    }
+    return missed;
+}
+#endif
+
+// A report, not a check: on BMRB's real 13C and HSQC lists, aligned without assignments (the
+// median gap from each HSQC peak to its nearest 13C peak), how often a protonated carbon has
+// no HSQC peak within the tolerance, and how often a quaternary carbon has one (a neighbour's
+// cross peak picked up), next to what crowding alone predicts (a protonated 13C peak within the
+// tolerance). Run on demand with --gtest_filter='*HsqcRealismOnBmrb*'.
+// Measured 2026-12-07 (3,928 protonated and 1,415 quaternary peaks): no cross peak for 25.8%,
+// 13.3%, 6.5%, 2.2% of protonated peaks at 0.1, 0.2, 0.3, 0.5 ppm; a cross peak picked up by
+// 0.9%, 1.6%, 2.3%, 3.3% of quaternary peaks, of which crowding alone accounts for 3/13,
+// 16/23, 24/33, 40/47.
+TEST(CarbonFitReference, DISABLED_HsqcRealismOnBmrb) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively; far slower under wasm checks";
+#else
+    for (const double tolerance : {0.1, 0.2, 0.3, 0.5}) {
+        const auto c = bmrb_realism(tolerance);
+        std::cout << "[ hsqc realism ] tolerance " << tolerance << " ppm: protonated peaks "
+                  << c.protonated << ", no cross peak " << c.missed << " ("
+                  << share(c.missed, c.protonated) << "); quaternary peaks " << c.quaternary
+                  << ", picking up a cross peak " << c.picked_up << " ("
+                  << share(c.picked_up, c.quaternary) << "), crowded " << c.crowded << " ("
+                  << share(c.crowded, c.quaternary) << "), both " << c.both << "\n";
+        EXPECT_GT(c.quaternary, 500U);
+    }
+#endif
+}
+
+// A report, not a check: the fresh P2b benchmark ranked with edited-HSQC types under the safe
+// rule but with real errors in: cross peaks missed at BMRB's measured rate (the same blind
+// alignment), neighbours' cross peaks picked up by quaternary carbons where 13C peaks crowd, and
+// the CH2 sign set the wrong way round; and with the sign chosen by ARISE itself (the sign whose
+// best candidate scores better). Run on demand with --gtest_filter='*RealisticHsqc*' (about 8
+// minutes in the release build). Measured 2026-12-07 over 894 records (median / 90th percentile
+// / worst rank; first; top 10), next to perfect edited HSQC (2 / 26 / 1326; 408; 706) and no
+// types (6 / 108 / 2376; 229; 517) from DISABLED_FreshBenchmarkRanksWithPredictedShifts:
+//   - 0.1 ppm: sign right 3 / 43 / 479; 341; 647. Flipped 657 / 3536 / 10507; 5; 29. Chosen by
+//     ARISE (right in 847): 3 / 72 / 6334; 328; 609.
+//   - 0.3 ppm: sign right 2 / 36 / 1241; 392; 680. Flipped 747 / 3947 / 11644; 4; 23. Chosen by
+//     ARISE (right in 855): 2 / 53 / 5599; 380; 647.
+TEST(CarbonFitReference, DISABLED_FreshBenchmarkRanksWithRealisticHsqc) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
+#else
+    const std::array<Trained, 2> tables = {train_on(0), train_on(1)};
+    std::map<std::string, std::vector<Candidate>, std::less<>> by_formula;
+    for (const auto& [formula, section] : benchmark_sections()) {
+        by_formula.emplace(formula, cleaned_candidates(section));
+    }
+    Skipped skipped;
+    const auto records = benchmark_records(by_formula, tables, skipped);
+    ASSERT_GT(records.size(), 500U);
+    for (const double tolerance : {0.1, 0.3}) {
+        const auto counts = bmrb_realism(tolerance);
+        const double rate = share(counts.missed, counts.protonated);
+        std::vector<std::size_t> right;
+        std::vector<std::size_t> flipped;
+        std::vector<std::size_t> chosen;
+        std::size_t chose_right = 0;
+        for (const auto& record : records) {
+            const auto& match = record.match;
+            const auto& table = tables[static_cast<std::size_t>(1 - (match.record->id % 2))].table;
+            const auto missed = missed_cross_peaks(match, rate);
+            const auto a = scored_ranks(realistic_hsqc_peaks(match, tolerance, missed, false),
+                                        *record.candidates, *match.truth, table, {});
+            const auto b = scored_ranks(realistic_hsqc_peaks(match, tolerance, missed, true),
+                                        *record.candidates, *match.truth, table, {});
+            right.push_back(a.by_tier_then_score);
+            flipped.push_back(b.by_tier_then_score);
+            const bool pick_right = a.best <= b.best;
+            chose_right += pick_right ? 1U : 0U;
+            chosen.push_back(pick_right ? a.by_tier_then_score : b.by_tier_then_score);
+        }
+        std::cout << "[ realistic hsqc ] tolerance " << tolerance << " ppm, missed rate " << rate
+                  << ":\n  sign right: " << rank_summary(right)
+                  << "\n  sign flipped: " << rank_summary(flipped)
+                  << "\n  sign chosen by ARISE (right " << chose_right << " of " << records.size()
+                  << "): " << rank_summary(chosen) << "\n";
     }
 #endif
 }
