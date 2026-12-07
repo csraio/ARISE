@@ -9,6 +9,14 @@
 //   arise_self_train_shifts --evaluate <nmrshiftdb2_13c_all.tsv> <assigned.tsv> <even|odd>
 // compares, on the other half, the base table alone, the base plus every assignment of a
 // previous run (its standard output), and the base with only its gaps filled from them.
+// Assignments of a molecule whose structure is in the other half are dropped first, so no
+// held-out molecule is measured with its own NMRexp spectrum. build_nmrexp.py already leaves
+// out every nmrshiftdb2 skeleton (none were dropped from the 2026-12-07 run); this guards
+// against labels from another source.
+//   arise_self_train_shifts --write-table <nmrshiftdb2_13c_all.tsv> <assigned.tsv> <even|odd>
+//       <out.arst>
+// writes that gap-filled table (the same drop applied) as predict::ShiftTable bytes, for the
+// on-demand benchmark report in tests/filter/carbon_fit_reference_test.cpp.
 #include "arise/chem/perception.hpp"
 #include "group_shifts.hpp"
 #include "self_training.hpp"
@@ -16,9 +24,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -61,12 +71,7 @@ std::vector<Record> read_records(const std::vector<arise::tools::ShiftRecord>& r
             record.shifts.push_back(shift ? std::optional{arise::core::Ppm{*shift}} : std::nullopt);
         }
         if (fingerprint) {
-            const int radius = static_cast<int>(record.molecule.atoms().size());
-            const auto codes = arise::chem::sphere_codes(record.molecule, radius);
-            for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
-                record.structure.push_back(codes.code(atom, radius));
-            }
-            std::sort(record.structure.begin(), record.structure.end());
+            record.structure = arise::tools::structure_key(record.molecule);
         }
         records.push_back(std::move(record));
     }
@@ -121,6 +126,8 @@ namespace {
 int run(std::span<char*> args);
 int evaluate(const std::string& extract_path, const std::string& assigned_path,
              const std::string& base_half);
+int write_table(const std::string& extract_path, const std::string& assigned_path,
+                const std::string& base_half, const std::string& out_path);
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -129,6 +136,9 @@ int main(int argc, char** argv) {
         const std::span<char*> args{argv, static_cast<std::size_t>(argc)};
         if (args.size() == 5 && std::string{args[1]} == "--evaluate") {
             return evaluate(args[2], args[3], args[4]);
+        }
+        if (args.size() == 6 && std::string{args[1]} == "--write-table") {
+            return write_table(args[2], args[3], args[4], args[5]);
         }
         return run(args);
     } catch (const std::exception& error) {
@@ -139,51 +149,114 @@ int main(int argc, char** argv) {
 
 namespace {
 
-// --evaluate: three tables on the half the base did not see.
-int evaluate(const std::string& extract_path, const std::string& assigned_path,
-             const std::string& base_half) {
+// The two halves of the extract for a base of `base_half`, and the NMRexp labels that may
+// join that base: none whose structure is in the other (test) half.
+struct Halves {
+    std::vector<arise::predict::ShiftExample> base;
+    std::vector<arise::predict::ShiftExample> extra;
+    std::vector<const Record*> tests;  // other half, structure unseen by the base
+    std::size_t dropped = 0;           // labels whose structure is in the other half
+};
+
+Halves split_halves(const std::vector<Record>& records, const std::vector<Record>& labels,
+                    const std::string& base_half) {
+    Halves halves;
+    std::set<std::vector<std::uint64_t>> seen;
+    std::set<std::vector<std::uint64_t>> held_out;
+    for (const auto& record : records) {
+        if ((base_half == "even") == (record.id % 2 == 0)) {
+            halves.base.push_back({.molecule = &record.molecule, .shifts = record.shifts});
+            seen.insert(record.structure);
+        } else {
+            held_out.insert(record.structure);
+        }
+    }
+    for (const auto& record : records) {
+        if ((base_half == "even") != (record.id % 2 == 0) && !seen.contains(record.structure)) {
+            halves.tests.push_back(&record);
+        }
+    }
+    for (const auto& label : labels) {
+        if (held_out.contains(label.structure)) {
+            ++halves.dropped;
+        } else {
+            halves.extra.push_back({.molecule = &label.molecule, .shifts = label.shifts});
+        }
+    }
+    return halves;
+}
+
+// The extract and the assignments of --evaluate and --write-table, read and split.
+struct Inputs {
+    std::vector<Record> records;
+    std::vector<Record> labels;
+};
+
+std::optional<Inputs> read_inputs(const std::string& extract_path, const std::string& assigned_path,
+                                  const std::string& base_half) {
     const std::string extract_text = read_file(extract_path);
     const std::string assigned_text = read_file(assigned_path);
     if (extract_text.empty() || assigned_text.empty() ||
         (base_half != "even" && base_half != "odd")) {
         std::cerr << "cannot read the inputs, or the base is not even or odd\n";
-        return 1;
+        return std::nullopt;
     }
-    const auto records = read_records(arise::tools::parse_shift_extract(extract_text));
-    const auto labels = read_records(arise::tools::parse_shift_extract(assigned_text), false);
-    std::vector<arise::predict::ShiftExample> base;
-    std::vector<arise::predict::ShiftExample> extra;
-    std::set<std::vector<std::uint64_t>> seen;
-    for (const auto& record : records) {
-        if ((base_half == "even") == (record.id % 2 == 0)) {
-            base.push_back({.molecule = &record.molecule, .shifts = record.shifts});
-            seen.insert(record.structure);
-        }
-    }
-    extra.reserve(labels.size());
-    for (const auto& label : labels) {
-        extra.push_back({.molecule = &label.molecule, .shifts = label.shifts});
-    }
-    if (extra.empty()) {
+    Inputs inputs{
+        .records = read_records(arise::tools::parse_shift_extract(extract_text)),
+        .labels = read_records(arise::tools::parse_shift_extract(assigned_text)),
+    };
+    if (inputs.labels.empty()) {
         std::cerr << "no readable records in " << assigned_path << "\n";
+        return std::nullopt;
+    }
+    return inputs;
+}
+
+// --evaluate: three tables on the half the base did not see.
+int evaluate(const std::string& extract_path, const std::string& assigned_path,
+             const std::string& base_half) {
+    const auto inputs = read_inputs(extract_path, assigned_path, base_half);
+    if (!inputs) {
         return 1;
     }
-    std::vector<const Record*> tests;
-    for (const auto& record : records) {
-        if ((base_half == "even") != (record.id % 2 == 0) && !seen.contains(record.structure)) {
-            tests.push_back(&record);
-        }
-    }
-    std::cerr << "[ self-training ] evaluate: base " << base_half << " " << base.size()
-              << " records, " << extra.size() << " NMRexp records, " << tests.size()
+    const auto halves = split_halves(inputs->records, inputs->labels, base_half);
+    std::cerr << "[ self-training ] evaluate: base " << base_half << " " << halves.base.size()
+              << " records, " << halves.extra.size() << " NMRexp records (" << halves.dropped
+              << " dropped: structure in the test half), " << halves.tests.size()
               << " test records\n";
-    const auto base_table = arise::predict::ShiftTable::build(base, 4);
-    report("base alone", tests, base_table);
-    auto both = base;
-    both.insert(both.end(), extra.begin(), extra.end());
-    report("base + every NMRexp label", tests, arise::predict::ShiftTable::build(both, 4));
-    report("base, gaps filled from NMRexp", tests,
-           base_table.filled_from(arise::predict::ShiftTable::build(extra, 4)));
+    const auto base_table = arise::predict::ShiftTable::build(halves.base, 4);
+    report("base alone", halves.tests, base_table);
+    auto both = halves.base;
+    both.insert(both.end(), halves.extra.begin(), halves.extra.end());
+    report("base + every NMRexp label", halves.tests, arise::predict::ShiftTable::build(both, 4));
+    report("base, gaps filled from NMRexp", halves.tests,
+           base_table.filled_from(arise::predict::ShiftTable::build(halves.extra, 4)));
+    return 0;
+}
+
+// --write-table: the gap-filled table of --evaluate, as bytes.
+int write_table(const std::string& extract_path, const std::string& assigned_path,
+                const std::string& base_half, const std::string& out_path) {
+    const auto inputs = read_inputs(extract_path, assigned_path, base_half);
+    if (!inputs) {
+        return 1;
+    }
+    const auto halves = split_halves(inputs->records, inputs->labels, base_half);
+    const auto filled = arise::predict::ShiftTable::build(halves.base, 4)
+                            .filled_from(arise::predict::ShiftTable::build(halves.extra, 4));
+    const auto bytes = filled.write();
+    std::ofstream out(out_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),  // NOLINT(*-reinterpret-cast)
+              static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (!out) {
+        std::cerr << "cannot write " << out_path << "\n";
+        return 1;
+    }
+    std::cerr << "[ self-training ] wrote " << out_path << ": base " << base_half << " "
+              << halves.base.size() << " records filled from " << halves.extra.size()
+              << " NMRexp records (" << halves.dropped << " dropped), " << bytes.size()
+              << " bytes\n";
     return 0;
 }
 
