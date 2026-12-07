@@ -1,12 +1,14 @@
 add_executable(arise_predict_tests
     assignment_test.cpp
     score_test.cpp
+    self_training_test.cpp
     shift_holdout_test.cpp
     shift_table_test.cpp)
 
 target_link_libraries(arise_predict_tests
     PRIVATE
         arise::predict
+        arise_self_training
         arise_group_shifts
         arise_test_fixtures
         GTest::gtest_main)

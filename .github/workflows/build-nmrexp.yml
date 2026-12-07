@@ -1,0 +1,78 @@
+name: build NMRexp self-training (by hand)
+
+# The engine-2 plan's P3 (2026-12-07): self-trains the 13C shift table on NMRexp's 3.37
+# million unassigned spectra (CC BY 4.0, https://zenodo.org/records/17296666). The 2.1 GB
+# download and the hours of work run here, never on the chemist's laptop. Started by hand
+# only ("Run workflow" on GitHub, or `gh workflow run build-nmrexp.yml`), never on pull
+# requests. It uploads the confident assignments and the hold-out reports as an artifact;
+# anything committed from it reaches main only through a normal pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-nmrexp
+  cancel-in-progress: false
+
+jobs:
+  self-train:
+    name: extract NMRexp and self-train
+    runs-on: ubuntu-24.04
+    # GitHub's limit for one job is 6 hours; a 1.5% slice took about 30 s to extract and
+    # 7 s per self-training run.
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the pinned reference tools (RDKit)
+        run: ARISE_REFERENCE_PYTHON="$(command -v python3.13)" sh scripts/install_reference_tools.sh
+
+      - name: Build the self-training tool
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target arise_self_train_shifts
+
+      - name: Download and extract NMRexp's 13C spectra
+        run: |
+          mkdir -p nmrexp
+          ~/.local/share/arise-reference/bin/python -I scripts/build_nmrexp.py \
+            --download "$RUNNER_TEMP/NMRexp_10to24_1_1004.csv" --out nmrexp/nmrexp_13c.tsv
+
+      - name: Self-train from each half and from all of nmrshiftdb2
+        run: |
+          set -eu
+          for base in even odd all; do
+            # The report is printed whether the run succeeds or fails.
+            if build/release/tools/arise_self_train_shifts \
+                 tests/data/reference/nmrshiftdb2_13c_all.tsv nmrexp/nmrexp_13c.tsv "$base" \
+                 > "nmrexp/assigned_$base.tsv" 2> "nmrexp/report_$base.txt"; then
+              cat "nmrexp/report_$base.txt"
+            else
+              status=$?
+              cat "nmrexp/report_$base.txt"
+              echo "self-training from the $base base failed with status $status" >&2
+              exit "$status"
+            fi
+          done
+          head -6 nmrexp/nmrexp_13c.tsv > nmrexp/extract_header.txt
+
+      - name: Compress the outputs
+        run: gzip -9 nmrexp/*.tsv
+
+      - name: Upload the outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: nmrexp
+          path: nmrexp/
+          if-no-files-found: error
+          retention-days: 30
