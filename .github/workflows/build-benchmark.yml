@@ -1,0 +1,48 @@
+name: build benchmark (by hand)
+
+# The P2b ranking benchmark's PubChem searches (the engine-2 plan; the chemist's decision,
+# 2026-12-06): heavy downloads and RDKit work run here, never on the chemist's laptop.
+# Started by hand only ("Run workflow" on GitHub, or `gh workflow run build-benchmark.yml`),
+# so it never runs on pull requests or blocks CI. It walks the committed
+# tests/data/benchmark/formula_order.tsv (scripts/build_benchmark.py fetch) and uploads the
+# written files as an artifact; they reach main only through a normal pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-benchmark
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    name: fetch PubChem searches
+    runs-on: ubuntu-24.04
+    # GitHub's limit for one job is 6 hours; a dry run of 2 formulas took under a minute.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the pinned reference tools (RDKit)
+        run: ARISE_REFERENCE_PYTHON="$(command -v python3.13)" sh scripts/install_reference_tools.sh
+
+      - name: Fetch the searches and match the extract
+        run: ~/.local/share/arise-reference/bin/python -I scripts/build_benchmark.py fetch
+
+      - name: Upload the benchmark files
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark
+          path: |
+            tests/data/benchmark/picked.tsv
+            tests/data/benchmark/matches.tsv
+            tests/data/benchmark/candidates/
+          if-no-files-found: error
+          retention-days: 30
