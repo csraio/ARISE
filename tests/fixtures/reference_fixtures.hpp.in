@@ -150,6 +150,12 @@ inline constexpr std::array<std::string_view, @ARISE_NMRSHIFTDB_PUBCHEM_MATCHES_
     kNmrshiftdbPubchemMatchesChunks{
 @ARISE_NMRSHIFTDB_PUBCHEM_MATCHES_CHUNKS@};
 
+// The P2b benchmark's formula order (tests/data/benchmark/formula_order.tsv, written by
+// scripts/build_benchmark.py from the 13C extract; the chemist's rule, 2026-12-06).
+inline constexpr std::array<std::string_view, @ARISE_BENCHMARK_FORMULA_ORDER_CHUNK_COUNT@>
+    kBenchmarkFormulaOrderChunks{
+@ARISE_BENCHMARK_FORMULA_ORDER_CHUNKS@};
+
 // nmrshiftdb2 records with an assigned OH/NH/SH/SeH 1H peak, a solvent and 13C assignments:
 // 1H peaks by kind and an HSQC derived from the assignments (secondary evidence for
 // hsqc::classify_protons). Contains information from nmrshiftdb2 (www.nmrshiftdb.org), made
