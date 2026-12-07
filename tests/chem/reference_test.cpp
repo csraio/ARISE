@@ -1003,6 +1003,105 @@ std::string window_problem(const std::vector<std::string_view>& range) {
     return {};
 }
 
+// ARISE's own Hill formula of `molecule`: element symbols with counts, hydrogens from each
+// heavy atom's hydrogen_count (which includes bonded explicit [H] atoms).
+std::string hill_formula(const arise::chem::Molecule& molecule) {
+    std::map<std::string, int> counts;
+    for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+        const auto element = molecule.atoms()[atom].element;
+        if (element == arise::chem::Element::H) {
+            continue;
+        }
+        ++counts[std::string{arise::chem::symbol(element)}];
+        counts["H"] += molecule.hydrogen_count(atom);
+    }
+    std::string text;
+    for (const auto& [symbol, count] : counts) {
+        if (count > 0) {
+            text += symbol + std::to_string(count);
+        }
+    }
+    const auto formula = arise::core::Formula::parse(text);
+    EXPECT_TRUE(formula) << text;
+    return formula ? formula.value().hill() : text;
+}
+
+// Records per formula in the 13C extract, by ARISE's reader.
+std::map<std::string, int> extract_formulas() {
+    const std::string extract = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
+    std::map<std::string, int> counts;
+    for (const auto& record : arise::tools::parse_shift_extract(extract)) {
+        const auto molecule = arise::chem::parse_smiles(record.smiles);
+        EXPECT_TRUE(molecule) << record.id;
+        if (molecule) {
+            ++counts[hill_formula(molecule.value())];
+        }
+    }
+    return counts;
+}
+
+// tests/data/benchmark/formula_order.tsv (the P2b rule, 2026-12-06) lists exactly the extract's
+// formulas with at least min_records records, except the tuning formulas (those with a
+// tests/data/pubchem_<formula>.csv, named in its header), each once and with its record count
+// as ARISE counts it, independently of the builder's RDKit.
+// What formula_order.tsv says: its rule's minimum record count, the tuning formulas named
+// in its header, and each listed formula with its record count.
+struct FormulaOrder {
+    int min_records = 0;
+    std::set<std::string> tuning;
+    std::map<std::string, int> listed;
+};
+
+// Reads a header line of formula_order.tsv: the rule line and the tuning formulas.
+void read_order_header(std::string_view line, FormulaOrder& order) {
+    if (line.starts_with("# rule\t")) {
+        const auto fields = split(line, '\t');
+        ASSERT_GE(fields.size(), 2U) << line;
+        ASSERT_TRUE(fields[1].starts_with("min_records=")) << line;
+        order.min_records = std::stoi(std::string{fields[1].substr(12)});
+    } else if (line.starts_with("# except the tuning formulas (")) {
+        for (const auto formula : split(line.substr(30, line.find(')') - 30), ' ')) {
+            order.tuning.emplace(formula);
+        }
+    }
+}
+
+// Reads a data line of formula_order.tsv; `position` counts the data lines.
+void read_order_entry(std::string_view line, FormulaOrder& order, std::size_t& position) {
+    const auto fields = split(line, '\t');
+    ASSERT_EQ(fields.size(), 3U) << line;
+    EXPECT_EQ(std::stoul(std::string{fields[0]}), ++position) << line;
+    const bool added =
+        order.listed.emplace(std::string{fields[1]}, std::stoi(std::string{fields[2]})).second;
+    EXPECT_TRUE(added) << "listed twice: " << line;
+}
+
+TEST(Provenance, BenchmarkFormulaOrderListsEveryEligibleFormula) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
+#endif
+    const std::string text = arise::test::join_chunks(arise::test::kBenchmarkFormulaOrderChunks);
+    FormulaOrder order;
+    std::size_t position = 0;
+    for (const auto line : split(text, '\n')) {
+        if (line.starts_with('#')) {
+            read_order_header(line, order);
+        } else if (!line.empty()) {
+            read_order_entry(line, order, position);
+        }
+    }
+    ASSERT_GT(order.min_records, 0);
+    EXPECT_EQ(order.tuning.size(), 8U);
+    std::map<std::string, int> eligible;
+    for (const auto& [formula, count] : extract_formulas()) {
+        if (count >= order.min_records && !order.tuning.contains(formula)) {
+            eligible.emplace(formula, count);
+        }
+    }
+    EXPECT_EQ(order.listed, eligible);
+    EXPECT_GT(order.listed.size(), 600U);
+}
+
 TEST(Provenance, ShiftWindowsContainEveryShiftListedInNmrshiftdb) {
     // The plausibility windows are conventions; they must at least admit every shift
     // nmrshiftdb2 lists for an in-scope molecule (measured by the builder).
