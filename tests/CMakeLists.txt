@@ -127,6 +127,32 @@ arise_embed_chunks("${ARISE_REFERENCE_DIR}/benchmark_spectrum.tsv"
                    ARISE_BENCHMARK_SPECTRUM_CHUNKS ARISE_BENCHMARK_SPECTRUM_CHUNK_COUNT)
 arise_embed_chunks("${CMAKE_CURRENT_SOURCE_DIR}/data/pubchem_${CMAKE_MATCH_1}.csv"
                    ARISE_BENCHMARK_PUBCHEM_CHUNKS ARISE_BENCHMARK_PUBCHEM_CHUNK_COUNT)
+# The P2b benchmark (tests/data/benchmark, written by scripts/build_benchmark.py on GitHub
+# Actions): its own header, included only by the benchmark tests, so the other tests do not
+# compile its 5+ MB. The candidate lists are joined in file-name order, each after a
+# "## <formula>" line.
+set(ARISE_BENCHMARK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data/benchmark")
+file(GLOB ARISE_BENCHMARK_CANDIDATE_FILES "${ARISE_BENCHMARK_DIR}/candidates/*.tsv")
+list(SORT ARISE_BENCHMARK_CANDIDATE_FILES)
+set(ARISE_BENCHMARK_JOINED "")
+foreach(candidate_file IN LISTS ARISE_BENCHMARK_CANDIDATE_FILES)
+    get_filename_component(candidate_formula "${candidate_file}" NAME_WE)
+    file(READ "${candidate_file}" candidate_text)
+    string(APPEND ARISE_BENCHMARK_JOINED "## ${candidate_formula}\n${candidate_text}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${candidate_file}")
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ARISE_BENCHMARK_DIR}/candidates")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/fixtures/benchmark_candidates.tsv"
+     "${ARISE_BENCHMARK_JOINED}")
+arise_embed_chunks("${CMAKE_CURRENT_BINARY_DIR}/fixtures/benchmark_candidates.tsv"
+                   ARISE_BENCHMARK_CANDIDATES_CHUNKS ARISE_BENCHMARK_CANDIDATES_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_BENCHMARK_DIR}/matches.tsv"
+                   ARISE_BENCHMARK_MATCHES_CHUNKS ARISE_BENCHMARK_MATCHES_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_BENCHMARK_DIR}/picked.tsv"
+                   ARISE_BENCHMARK_PICKED_CHUNKS ARISE_BENCHMARK_PICKED_CHUNK_COUNT)
+configure_file(fixtures/benchmark_fixtures.hpp.in
+               "${CMAKE_CURRENT_BINARY_DIR}/fixtures/benchmark_fixtures.hpp" @ONLY)
+
 configure_file(fixtures/reference_fixtures.hpp.in
                "${CMAKE_CURRENT_BINARY_DIR}/fixtures/reference_fixtures.hpp" @ONLY)
 add_library(arise_test_fixtures INTERFACE)
