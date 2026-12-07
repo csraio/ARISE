@@ -55,6 +55,12 @@ public:
     /// The table as bytes for read(); the same table always gives the same bytes.
     [[nodiscard]] std::vector<std::byte> write() const;
 
+    /// This table with its gaps filled from `other`: at each radius up to max_radius(), every
+    /// entry of `other` whose code this table lacks is added; entries both hold keep this
+    /// table's values. The engine-2 plan's P3 (2026-12-07): NMRexp's self-trained labels fill
+    /// only surroundings nmrshiftdb2 never showed, never diluting the ones it did.
+    [[nodiscard]] ShiftTable filled_from(const ShiftTable& other) const;
+
     [[nodiscard]] int max_radius() const noexcept;
     /// How many surroundings the table holds at `radius` (0 outside 0..max_radius()).
     [[nodiscard]] std::size_t entries(int radius) const noexcept;

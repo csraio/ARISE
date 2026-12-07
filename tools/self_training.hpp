@@ -74,8 +74,9 @@ struct PassStats {
                                                      const SelfTrainingOptions& options,
                                                      std::vector<PassStats>& stats);
 
-/// `records` in the 13C extract's format (id, SMILES, per-atom shift; '.' for non-carbons,
-/// '-' for carbons without a shift), ids being the NMRexp numbers.
+/// `records` in the 13C extract's format (tools::parse_shift_extract): id, tab, SMILES, tab,
+/// then the per-atom shifts separated by spaces ('.' for non-carbons, '-' for carbons
+/// without a shift); ids are the NMRexp numbers.
 [[nodiscard]] std::string to_extract_lines(std::span<const AssignedRecord> records);
 
 }  // namespace arise::tools

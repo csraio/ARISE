@@ -227,6 +227,32 @@ std::vector<std::byte> ShiftTable::write() const {
     return out;
 }
 
+ShiftTable ShiftTable::filled_from(const ShiftTable& other) const {
+    ShiftTable filled = *this;
+    for (std::size_t radius = 0; radius < filled.radii_.size() && radius < other.radii_.size();
+         ++radius) {
+        auto& mine = filled.radii_[radius];
+        std::vector<Entry> merged;
+        merged.reserve(mine.size() + other.radii_[radius].size());
+        // Both are sorted by code: a merge keeps them so; on equal codes this table wins.
+        auto a = mine.begin();
+        auto b = other.radii_[radius].begin();
+        const auto b_end = other.radii_[radius].end();
+        while (a != mine.end() || b != b_end) {
+            if (b == b_end || (a != mine.end() && a->code <= b->code)) {
+                if (b != b_end && a->code == b->code) {
+                    ++b;
+                }
+                merged.push_back(*a++);
+            } else {
+                merged.push_back(*b++);
+            }
+        }
+        mine = std::move(merged);
+    }
+    return filled;
+}
+
 int ShiftTable::max_radius() const noexcept {
     return radii_.empty() ? 0 : static_cast<int>(radii_.size()) - 1;
 }

@@ -7,6 +7,7 @@
 
 #include "arise/chem/molecule.hpp"
 #include "arise/chem/perception.hpp"
+#include "group_shifts.hpp"
 #include "test_molecules.hpp"
 
 #include <gtest/gtest.h>
@@ -185,6 +186,22 @@ TEST(SelfTraining, ParsesBuildNmrexpOutputAndCountsMalformedLines) {
     EXPECT_EQ(records[1].shifts, (std::vector<double>{-1.25, 200.0}));
 }
 
+// The extract line expected for `molecule` with only `carbon` assigned, at 12.5 ppm: per atom,
+// separated by spaces, the shift, '-' for other carbons, '.' for other elements.
+std::string expected_line(const Molecule& molecule, std::size_t carbon) {
+    std::string line = "42\twritten-as-given\t";
+    for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+        const bool is_carbon = molecule.atoms()[atom].element == Element::C;
+        line += atom > 0 ? " " : "";
+        if (!is_carbon) {
+            line += '.';
+        } else {
+            line += atom == carbon ? "12.5" : "-";
+        }
+    }
+    return line + "\n";
+}
+
 TEST(SelfTraining, WritesAssignedRecordsInTheExtractFormat) {
     const auto ethanol = named("Ethanol");
     arise::tools::AssignedRecord record{
@@ -203,17 +220,13 @@ TEST(SelfTraining, WritesAssignedRecordsInTheExtractFormat) {
     }
     const std::vector<arise::tools::AssignedRecord> records = {record};
     const auto line = arise::tools::to_extract_lines(records);
-    // id, SMILES, then per atom: the shift, '-' for the unassigned carbon, '.' for oxygen.
-    std::string expected = "42\twritten-as-given";
-    for (std::size_t atom = 0; atom < ethanol.atoms().size(); ++atom) {
-        expected += '\t';
-        if (ethanol.atoms()[atom].element != Element::C) {
-            expected += '.';
-        } else {
-            expected += atom == first_carbon ? "12.5" : "-";
-        }
-    }
-    EXPECT_EQ(line, expected + "\n");
+    // The extract's own reader reads it back.
+    EXPECT_EQ(line, expected_line(ethanol, first_carbon));
+    const auto read = arise::tools::parse_shift_extract(line);
+    ASSERT_EQ(read.size(), 1U);
+    EXPECT_EQ(read[0].id, 42);
+    EXPECT_EQ(read[0].shifts.size(), ethanol.atoms().size());
+    EXPECT_EQ(read[0].shifts[first_carbon], std::optional{12.5});
 }
 
 }  // namespace
