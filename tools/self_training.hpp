@@ -15,6 +15,7 @@
 #include "arise/predict/shift_table.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -78,5 +79,10 @@ struct PassStats {
 /// then the per-atom shifts separated by spaces ('.' for non-carbons, '-' for carbons
 /// without a shift); ids are the NMRexp numbers.
 [[nodiscard]] std::string to_extract_lines(std::span<const AssignedRecord> records);
+
+/// A whole-molecule fingerprint: every atom's sphere code at the widest radius (the atom
+/// count), sorted. Atom order does not change it, so it finds the same structure written
+/// differently; a held-out molecule's NMRexp labels are dropped by it before measuring.
+[[nodiscard]] std::vector<std::uint64_t> structure_key(const chem::Molecule& molecule);
 
 }  // namespace arise::tools

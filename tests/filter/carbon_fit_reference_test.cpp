@@ -33,7 +33,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <random>
@@ -1322,6 +1325,27 @@ std::vector<BenchmarkRecord> benchmark_records(
 }
 #endif
 
+#ifndef __EMSCRIPTEN__
+// The true structure's rank in every record under one typing, by the score alone and by the
+// carbon fit's tier then the score; a record with an odd ID is scored by scoring[0] (trained
+// on even IDs), one with an even ID by scoring[1].
+std::pair<std::vector<std::size_t>, std::vector<std::size_t>> typing_ranks(
+    const std::vector<BenchmarkRecord>& records, Typing typing,
+    const std::array<const arise::predict::ShiftTable*, 2>& scoring) {
+    std::vector<std::size_t> alone;
+    std::vector<std::size_t> tiered;
+    for (const auto& record : records) {
+        const auto& match = record.match;
+        const auto& table = *scoring[static_cast<std::size_t>(1 - (match.record->id % 2))];
+        const auto ranks = scored_ranks(peaks_for(match, typing), *record.candidates, *match.truth,
+                                        table, arise::predict::ScoreOptions{});
+        alone.push_back(ranks.by_score);
+        tiered.push_back(ranks.by_tier_then_score);
+    }
+    return {alone, tiered};
+}
+#endif
+
 // The confirmation report of the fresh P2b benchmark (the chemist's rule, 2026-12-06): the
 // 50 formulas of tests/data/benchmark, none used for tuning, scored once with the defaults
 // frozen (ScoreOptions{}: cap 12, the measured expected errors), two-fold as
@@ -1364,17 +1388,12 @@ TEST(CarbonFitReference, DISABLED_FreshBenchmarkRanksWithPredictedShifts) {
         std::pair{"edited HSQC (no cross peak = unknown)", Typing::Edited},
         std::pair{"no types", Typing::None},
     };
+    const std::array<const arise::predict::ShiftTable*, 2> scoring = {
+        &tables[0].table,
+        &tables[1].table,
+    };
     for (const auto& [label, typing] : typings) {
-        std::vector<std::size_t> alone;
-        std::vector<std::size_t> tiered;
-        for (const auto& record : records) {
-            const auto& match = record.match;
-            const auto& table = tables[static_cast<std::size_t>(1 - (match.record->id % 2))].table;
-            const auto ranks = scored_ranks(peaks_for(match, typing), *record.candidates,
-                                            *match.truth, table, arise::predict::ScoreOptions{});
-            alone.push_back(ranks.by_score);
-            tiered.push_back(ranks.by_tier_then_score);
-        }
+        const auto [alone, tiered] = typing_ranks(records, typing, scoring);
         std::cout << "[ fresh benchmark ] " << label << ", score alone: " << rank_summary(alone)
                   << "\n[ fresh benchmark ] " << label
                   << ", carbon-fit tier then score: " << rank_summary(tiered) << "\n";
@@ -1640,6 +1659,98 @@ TEST(CarbonFitReference, DISABLED_FreshBenchmarkRanksWithRealisticHsqc) {
                   << "\n  sign flipped: " << rank_summary(flipped)
                   << "\n  sign chosen by ARISE (right " << chose_right << " of " << records.size()
                   << "): " << rank_summary(chosen) << "\n";
+    }
+#endif
+}
+
+#ifndef __EMSCRIPTEN__
+// A shift table written by `arise_self_train_shifts --write-table`, or none.
+std::optional<arise::predict::ShiftTable> read_table(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::vector<std::byte> bytes(text.size());
+    std::transform(text.begin(), text.end(), bytes.begin(),
+                   [](char c) { return static_cast<std::byte>(c); });
+    auto table = arise::predict::ShiftTable::read(bytes);
+    EXPECT_TRUE(table) << path << ": " << (table ? "" : table.error().message);
+    return table ? std::optional{std::move(table).value()} : std::nullopt;
+}
+
+// How many records rank better, the same and worse in `after` than in `before`.
+std::string paired_change(const std::vector<std::size_t>& before,
+                          const std::vector<std::size_t>& after) {
+    std::size_t better = 0;
+    std::size_t worse = 0;
+    for (std::size_t i = 0; i < before.size() && i < after.size(); ++i) {
+        better += after[i] < before[i] ? 1U : 0U;
+        worse += after[i] > before[i] ? 1U : 0U;
+    }
+    return std::to_string(better) + " better, " + std::to_string(before.size() - better - worse) +
+           " same, " + std::to_string(worse) + " worse";
+}
+#endif
+
+// A report, not a check (the engine-2 plan, P3, 2026-12-07): does filling the scoring
+// tables' gaps from NMRexp self-training rank the fresh P2b benchmark better? The two
+// gap-filled tables are built by the NMRexp workflow's labels and
+//   arise_self_train_shifts --write-table <extract> <assigned_even.tsv> even <even.arst>
+//   (and the same for odd);
+// they leave out every label whose structure is in the half they score. Run on demand:
+//   ARISE_FILLED_TABLES=<even.arst>:<odd.arst> <tests> --gtest_filter='*NmrexpFilledTables*'
+// (skipped without the variable). Records, typings and ranks as
+// DISABLED_FreshBenchmarkRanksWithPredictedShifts; each typing is printed with the base
+// tables, then with the filled tables and the per-record change (about 14 minutes in the
+// release build). Measured 2026-12-07 on the 894 records with the labels of NMRexp run
+// 47758269096 (no label dropped: build_nmrexp.py already leaves out nmrshiftdb2 skeletons);
+// tier then score, median / 90th percentile / worst rank; first; top 10; per record:
+//   - full DEPT: base 1 / 8 / 262; 495; 826 -> filled 1 / 8 / 190; 516; 825
+//     (206 better, 609 same, 79 worse);
+//   - edited HSQC: base 2 / 26 / 1326; 408; 706 -> filled 2 / 22 / 920; 417; 721
+//     (311 better, 484 same, 99 worse);
+//   - no types: base 6 / 108 / 2376; 229; 517 -> filled 5 / 85 / 982; 237; 542
+//     (459 better, 285 same, 150 worse).
+// Each filled table is about 27.7 MB (16.3 MB gzip), inside the 40 MB download budget (the
+// chemist raised it from 20 MB on 2026-12-07).
+TEST(CarbonFitReference, DISABLED_FreshBenchmarkRanksWithNmrexpFilledTables) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the full extract; far slower under wasm checks";
+#else
+    const char* paths = std::getenv("ARISE_FILLED_TABLES");  // NOLINT(concurrency-mt-unsafe)
+    if (paths == nullptr) {
+        GTEST_SKIP() << "set ARISE_FILLED_TABLES=<even.arst>:<odd.arst>";
+    }
+    const std::string both{paths};
+    const auto colon = both.find(':');
+    ASSERT_NE(colon, std::string::npos) << both;
+    const auto even = read_table(both.substr(0, colon));
+    const auto odd = read_table(both.substr(colon + 1));
+    ASSERT_TRUE(even && odd);
+    const std::array<Trained, 2> tables = {train_on(0), train_on(1)};
+    std::map<std::string, std::vector<Candidate>, std::less<>> by_formula;
+    for (const auto& [formula, section] : benchmark_sections()) {
+        by_formula.emplace(formula, cleaned_candidates(section));
+    }
+    Skipped skipped;
+    const auto records = benchmark_records(by_formula, tables, skipped);
+    std::cout << "[ filled tables ] " << records.size() << " records scored\n";
+    ASSERT_GT(records.size(), 500U);
+    const std::array<const arise::predict::ShiftTable*, 2> base = {
+        &tables[0].table,
+        &tables[1].table,
+    };
+    const std::array<const arise::predict::ShiftTable*, 2> filled = {&*even, &*odd};
+    const std::array<std::pair<const char*, Typing>, 3> typings = {
+        std::pair{"full DEPT", Typing::Perfect},
+        std::pair{"edited HSQC (no cross peak = unknown)", Typing::Edited},
+        std::pair{"no types", Typing::None},
+    };
+    for (const auto& [label, typing] : typings) {
+        const auto before = typing_ranks(records, typing, base).second;
+        const auto after = typing_ranks(records, typing, filled).second;
+        std::cout << "[ filled tables ] " << label
+                  << ", tier then score:\n  base:   " << rank_summary(before)
+                  << "\n  filled: " << rank_summary(after) << "\n  " << paired_change(before, after)
+                  << "\n";
     }
 #endif
 }
