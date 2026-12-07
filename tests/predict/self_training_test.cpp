@@ -1,0 +1,219 @@
+// tools/self_training (the engine-2 plan, P3): confident assignment of unassigned spectra.
+// Tables are trained on arbitrary numbers (10 ppm per symmetry class), so each carbon group
+// has a distinct, known prediction; these test the confidence rule and the bookkeeping. How
+// much self-training on NMRexp helps is measured by tools/self_train_shifts on real data.
+
+#include "self_training.hpp"
+
+#include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
+#include "test_molecules.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using arise::chem::Element;
+using arise::chem::Molecule;
+using arise::core::Ppm;
+using arise::predict::ShiftExample;
+using arise::predict::ShiftTable;
+using arise::tools::NmrexpRecord;
+using arise::tools::SelfTrainingOptions;
+
+Molecule named(std::string_view name) {
+    auto molecule = arise::chem::parse_smiles(arise::test::compound_smiles(name));
+    EXPECT_TRUE(molecule) << name;
+    return molecule ? std::move(molecule).value() : Molecule{};
+}
+
+std::vector<std::optional<Ppm>> class_shifts(const Molecule& molecule) {
+    const auto classes = arise::chem::symmetry_classes(molecule);
+    std::vector<std::optional<Ppm>> shifts(molecule.atoms().size());
+    for (std::size_t atom = 0; atom < shifts.size(); ++atom) {
+        if (molecule.atoms()[atom].element == Element::C) {
+            shifts[atom] = Ppm{10.0 * static_cast<double>(classes[atom] + 1)};
+        }
+    }
+    return shifts;
+}
+
+// The distinct training values of `molecule`, ascending: its own spectrum.
+std::vector<double> own_spectrum(const Molecule& molecule) {
+    std::set<double> values;
+    for (const auto& shift : class_shifts(molecule)) {
+        if (shift) {
+            values.insert(shift->value());
+        }
+    }
+    return {values.begin(), values.end()};
+}
+
+struct Trained {
+    Molecule molecule;
+    std::vector<std::optional<Ppm>> shifts;
+    ShiftTable table;
+};
+
+Trained trained_on(std::string_view name) {
+    Trained t{.molecule = named(name), .shifts = {}, .table = {}};
+    t.shifts = class_shifts(t.molecule);
+    const std::vector<ShiftExample> examples = {{.molecule = &t.molecule, .shifts = t.shifts}};
+    t.table = ShiftTable::build(examples, 4);
+    return t;
+}
+
+NmrexpRecord record_of(std::string_view name, std::vector<double> shifts) {
+    return {
+        .number = 7,
+        .solvent = "CDCl3",
+        .smiles = arise::test::compound_smiles(name),
+        .shifts = std::move(shifts),
+    };
+}
+
+// The assigned shifts of `record`, or none.
+std::vector<std::optional<double>> shifts_of(
+    const std::optional<arise::tools::AssignedRecord>& record) {
+    return record ? record->shifts : std::vector<std::optional<double>>{};
+}
+
+TEST(SelfTraining, ATrainingMoleculesOwnSpectrumIsAssignedCompletely) {
+    const auto toluene = trained_on("Toluene");
+    const auto assigned = arise::tools::assign_confident(
+        record_of("Toluene", own_spectrum(toluene.molecule)), toluene.table, {});
+    EXPECT_EQ(assigned ? assigned->number : 0, 7);
+    std::vector<std::optional<double>> expected;
+    expected.reserve(toluene.shifts.size());
+    for (const auto& shift : toluene.shifts) {
+        expected.push_back(shift ? std::optional{shift->value()} : std::nullopt);
+    }
+    EXPECT_EQ(shifts_of(assigned), expected);
+}
+
+TEST(SelfTraining, ASpectrumNotExplainedOneToOneIsRejected) {
+    const auto toluene = trained_on("Toluene");
+    auto extra = own_spectrum(toluene.molecule);
+    extra.push_back(500.0);
+    EXPECT_FALSE(arise::tools::assign_confident(record_of("Toluene", extra), toluene.table, {}));
+    auto missing = own_spectrum(toluene.molecule);
+    missing.pop_back();
+    EXPECT_FALSE(arise::tools::assign_confident(record_of("Toluene", missing), toluene.table, {}));
+}
+
+TEST(SelfTraining, APeakTooFarFromItsPredictionIsLeftUnassigned) {
+    const auto toluene = trained_on("Toluene");
+    auto spectrum = own_spectrum(toluene.molecule);
+    spectrum.front() += 5.0;  // radius-4 matches expect under 1 ppm of error
+    const auto assigned =
+        arise::tools::assign_confident(record_of("Toluene", spectrum), toluene.table, {});
+    const auto shifts = shifts_of(assigned);
+    const auto kept =
+        std::count_if(shifts.begin(), shifts.end(), [](const auto& s) { return s.has_value(); });
+    EXPECT_GT(kept, 0);
+    EXPECT_LT(kept, 7);  // not every one of toluene's seven carbons
+    EXPECT_EQ(std::count(shifts.begin(), shifts.end(), std::optional{spectrum.front()}), 0);
+}
+
+TEST(SelfTraining, PairsWithoutAClearMarginAreLeftUnassigned) {
+    // With 20 ppm expected errors, groups 10 ppm apart are no longer clearly told apart.
+    const auto toluene = trained_on("Toluene");
+    SelfTrainingOptions options;
+    options.score.expected_error = {Ppm{20.0}};
+    EXPECT_FALSE(arise::tools::assign_confident(
+        record_of("Toluene", own_spectrum(toluene.molecule)), toluene.table, options));
+}
+
+TEST(SelfTraining, AnUnreadableStructureGivesNothing) {
+    const auto toluene = trained_on("Toluene");
+    NmrexpRecord record = record_of("Toluene", own_spectrum(toluene.molecule));
+    record.smiles.clear();
+    EXPECT_FALSE(arise::tools::assign_confident(record, toluene.table, {}));
+}
+
+TEST(SelfTraining, SelfTrainRunsTheRequestedPassesAndKeepsConfidentMolecules) {
+    const auto toluene = trained_on("Toluene");
+    const std::vector<ShiftExample> base = {
+        {.molecule = &toluene.molecule, .shifts = toluene.shifts},
+    };
+    const std::vector<NmrexpRecord> records = {
+        record_of("Toluene", own_spectrum(toluene.molecule)),
+    };
+    std::vector<arise::tools::PassStats> stats;
+    SelfTrainingOptions options;
+    options.passes = 3;
+    const auto assigned = arise::tools::self_train(base, records, 4, options, stats);
+    EXPECT_EQ(stats.size(), 3U);
+    EXPECT_TRUE(std::all_of(stats.begin(), stats.end(), [](const auto& pass) {
+        // one spectrum, kept whole: toluene's seven carbons
+        return pass.records == 1U && pass.molecules == 1U && pass.carbons == 7U;
+    }));
+    EXPECT_EQ(assigned.size(), 1U);
+}
+
+TEST(SelfTraining, ParsesBuildNmrexpOutputAndCountsMalformedLines) {
+    const auto toluene = arise::test::compound_smiles("Toluene");
+    const std::string text =
+        "# a comment\n"
+        "1\tCDCl3\t" +
+        toluene +
+        "\t21.5 125.3 137.9\n"
+        "2\tCDCl3\t" +
+        toluene +
+        "\n"  // no shifts column
+        "3\tCDCl3\t" +
+        toluene +
+        "\t12.x\n"  // bad number
+        "4\tDMSO-d6\t" +
+        toluene + "\t-1.25 200\n";
+    std::size_t malformed = 0;
+    const auto records = arise::tools::parse_nmrexp(text, malformed);
+    EXPECT_EQ(malformed, 2U);
+    ASSERT_EQ(records.size(), 2U);
+    EXPECT_EQ(records[0].number, 1);
+    EXPECT_EQ(records[0].solvent, "CDCl3");
+    EXPECT_EQ(records[0].smiles, toluene);
+    EXPECT_EQ(records[0].shifts, (std::vector<double>{21.5, 125.3, 137.9}));
+    EXPECT_EQ(records[1].shifts, (std::vector<double>{-1.25, 200.0}));
+}
+
+TEST(SelfTraining, WritesAssignedRecordsInTheExtractFormat) {
+    const auto ethanol = named("Ethanol");
+    arise::tools::AssignedRecord record{
+        .number = 42,
+        .smiles = "written-as-given",
+        .molecule = ethanol,
+        .shifts = {},
+    };
+    record.shifts.resize(ethanol.atoms().size());
+    std::size_t first_carbon = ethanol.atoms().size();
+    for (std::size_t atom = 0; atom < ethanol.atoms().size(); ++atom) {
+        if (ethanol.atoms()[atom].element == Element::C && first_carbon == ethanol.atoms().size()) {
+            first_carbon = atom;
+            record.shifts[atom] = 12.5;
+        }
+    }
+    const std::vector<arise::tools::AssignedRecord> records = {record};
+    const auto line = arise::tools::to_extract_lines(records);
+    // id, SMILES, then per atom: the shift, '-' for the unassigned carbon, '.' for oxygen.
+    std::string expected = "42\twritten-as-given";
+    for (std::size_t atom = 0; atom < ethanol.atoms().size(); ++atom) {
+        expected += '\t';
+        if (ethanol.atoms()[atom].element != Element::C) {
+            expected += '.';
+        } else {
+            expected += atom == first_carbon ? "12.5" : "-";
+        }
+    }
+    EXPECT_EQ(line, expected + "\n");
+}
+
+}  // namespace

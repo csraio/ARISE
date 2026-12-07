@@ -4,7 +4,15 @@ target_include_directories(arise_group_shifts PUBLIC "${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(arise_group_shifts PUBLIC arise::chem arise::filter)
 arise_set_warnings(arise_group_shifts)
 
+add_library(arise_self_training STATIC self_training.cpp)
+target_include_directories(arise_self_training PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(arise_self_training PUBLIC arise::predict arise::io)
+arise_set_warnings(arise_self_training)
+
 if(NOT EMSCRIPTEN)
+    add_executable(arise_self_train_shifts self_train_shifts.cpp)
+    target_link_libraries(arise_self_train_shifts PRIVATE arise_self_training arise_group_shifts)
+    arise_set_warnings(arise_self_train_shifts)
     add_executable(arise_measure_group_shifts measure_group_shifts.cpp)
     target_link_libraries(arise_measure_group_shifts PRIVATE arise_group_shifts)
     arise_set_warnings(arise_measure_group_shifts)
