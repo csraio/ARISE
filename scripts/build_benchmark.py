@@ -11,15 +11,24 @@ The chemist's rule (2026-12-06), fixed before any result is seen:
 
 Run with the pinned venv from scripts/install_reference_tools.sh:
     ~/.local/share/arise-reference/bin/python -I scripts/build_benchmark.py order
+    ~/.local/share/arise-reference/bin/python -I scripts/build_benchmark.py fetch
 
-Writes tests/data/benchmark/formula_order.tsv. ARISE never imports this script or RDKit;
-tests only read the files it writes.
+`order` writes tests/data/benchmark/formula_order.tsv. `fetch` (run on GitHub Actions by
+.github/workflows/build-benchmark.yml, never on the chemist's laptop) writes:
+  picked.tsv              every formula walked, with its PubChem row count and whether it
+                          was kept;
+  candidates/<F>.tsv      each kept formula's PubChem search: CID and ConnectivitySMILES,
+                          one line per distinct SMILES (its lowest CID), with the query date;
+  matches.tsv             every extract record of a kept formula whose structure is one of
+                          its candidates (same InChI skeleton), with that candidate's SMILES.
+ARISE never imports this script or RDKit; tests only read the files it writes.
 """
 
 import argparse
 import collections
 import datetime
 import hashlib
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -96,12 +105,135 @@ def write_order():
           file=sys.stderr)
 
 
+def load_builder():
+    """scripts/build_reference_sets.py, for its PubChem fetch (retried; the build stops
+    rather than skip on repeated failures) and its InChI comparison."""
+    spec = importlib.util.spec_from_file_location(
+        "build_reference_sets", REPO / "scripts" / "build_reference_sets.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_order():
+    """(position, formula) in the committed order, and the rule line, which must match this
+    script's constants."""
+    text = (OUT / "formula_order.tsv").read_text()
+    rule = (f"# rule\tmin_records={MIN_RECORDS}\tformulas={FORMULAS}\tmax_rows={MAX_ROWS}"
+            f"\tseed={SEED}")
+    if rule not in text.splitlines():
+        sys.exit("formula_order.tsv was written with another rule; rerun the order step")
+    order = []
+    for line in text.splitlines():
+        if line and not line.startswith("#"):
+            position, formula, _ = line.split("\t")
+            order.append((int(position), formula))
+    return order
+
+
+def extract_records():
+    """(id, Kekule SMILES, RDKit formula) of every extract line."""
+    records = []
+    for line in EXTRACT.read_text().splitlines():
+        if line and not line.startswith("#"):
+            fields = line.split("\t")
+            mol = Chem.MolFromSmiles(fields[1])
+            records.append((int(fields[0]), fields[1], CalcMolFormula(mol)))
+    return records
+
+
+def distinct_candidates(rows):
+    """PubChem's (CID, SMILES) rows with each SMILES once, at its lowest CID, in CID order."""
+    seen = set()
+    kept = []
+    for cid, smiles in sorted(rows):
+        if smiles not in seen:
+            seen.add(smiles)
+            kept.append((cid, smiles))
+    return kept
+
+
+def match_records(builder, formula, candidates, records):
+    """(record id, candidate SMILES) for every extract record of `formula` whose InChI
+    skeleton is a candidate's."""
+    wanted = {}
+    for db_id, smiles, record_formula in records:
+        if record_formula == formula:
+            skeleton = builder.inchi_skeleton(Chem.MolToInchi(Chem.MolFromSmiles(smiles)))
+            wanted.setdefault(skeleton, []).append(db_id)
+    found = []
+    for _, smiles in candidates:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is None:
+            continue
+        skeleton = builder.inchi_skeleton(Chem.MolToInchi(mol))
+        for db_id in wanted.pop(skeleton, []):
+            found.append((db_id, smiles))
+    return sorted(found)
+
+
+def fetch(out, limit):
+    """Walks the order until `limit` formulas are kept, writing into `out`."""
+    builder = load_builder()
+    records = extract_records()
+    today = datetime.date.today().isoformat()
+    walked = []
+    matches = []
+    candidate_dir = out / "candidates"
+    candidate_dir.mkdir(parents=True, exist_ok=True)
+    kept = 0
+    for position, formula in read_order():
+        if kept == limit:
+            break
+        rows = builder.pubchem_rows(builder.pubchem_formula_csv(formula))
+        if len(rows) > MAX_ROWS:
+            walked.append(f"{position}\t{formula}\t{len(rows)}\tskipped (over {MAX_ROWS} rows)")
+            continue
+        kept += 1
+        candidates = distinct_candidates(rows)
+        found = match_records(builder, formula, candidates, records)
+        walked.append(f"{position}\t{formula}\t{len(rows)}\tkept ({len(candidates)} distinct, "
+                      f"{len(found)} matched records)")
+        matches += [f"{db_id}\t{formula}\t{smiles}" for db_id, smiles in found]
+        (candidate_dir / f"{formula}.tsv").write_text("\n".join(
+            [f"# Generated by scripts/build_benchmark.py on {today}; do not edit.",
+             f"# Source: {builder.PUBCHEM_URL.format(formula)} (queried {today})",
+             f"# {len(rows)} rows, {len(candidates)} distinct SMILES (each at its lowest CID).",
+             "# Columns: PubChem CID, ConnectivitySMILES."]
+            + [f"{cid}\t{smiles}" for cid, smiles in candidates]) + "\n")
+        print(f"{formula}: {len(rows)} rows, {len(found)} matched records", file=sys.stderr)
+    if kept < limit:
+        sys.exit(f"only {kept} formulas kept: the order ran out")
+    head = [f"# Generated by scripts/build_benchmark.py on {today}; do not edit.",
+            f"# RDKit {rdBase.rdkitVersion}."]
+    (out / "picked.tsv").write_text("\n".join(
+        head + ["# Every formula walked in formula_order.tsv's order until "
+                f"{FORMULAS} were kept (at most {MAX_ROWS} PubChem rows).",
+                "# Columns: position, formula, PubChem rows, outcome."] + walked) + "\n")
+    (out / "matches.tsv").write_text("\n".join(
+        head + ["# Contains information from nmrshiftdb2 (www.nmrshiftdb.org), available",
+                "# under the nmrshiftdb2 Database License",
+                "# (tests/data/reference/NMRSHIFTDB2_LICENSE.txt).",
+                "# Every 13C extract record of a kept formula whose structure is one of its",
+                "# PubChem candidates (same InChI formula, connection and hydrogen layers).",
+                "# Columns: nmrshiftdb2 id, formula, the candidate's SMILES as listed in",
+                "# candidates/<formula>.tsv."] + matches) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=["order"], help="which step to run")
+    parser.add_argument("step", choices=["order", "fetch"], help="which step to run")
+    parser.add_argument("--out", type=Path, default=OUT,
+                        help="fetch: where to write (default tests/data/benchmark)")
+    parser.add_argument("--limit", type=int, default=FORMULAS,
+                        help="fetch: formulas to keep; a dry run only, outside the default --out")
     args = parser.parse_args()
     if args.step == "order":
         write_order()
+        return
+    if args.limit != FORMULAS and args.out.resolve() == OUT.resolve():
+        sys.exit("--limit is for dry runs: give --out outside tests/data/benchmark")
+    fetch(args.out, args.limit)
 
 
 if __name__ == "__main__":
