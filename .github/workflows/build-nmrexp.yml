@@ -65,9 +65,24 @@ jobs:
             fi
           done
           head -6 nmrexp/nmrexp_13c.tsv > nmrexp/extract_header.txt
+          # Each labels file records the run that made it (the shipped one is committed).
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for base in even odd all; do
+            sed -i "1i # Built by GitHub Actions run $GITHUB_RUN_ID ($run_url) at commit $GITHUB_SHA." \
+              "nmrexp/assigned_$base.tsv"
+          done
 
-      - name: Compress the outputs
-        run: gzip -9 nmrexp/*.tsv
+      - name: Pack the labels to commit, then compress the outputs
+        run: |
+          set -eu
+          # The chemist's decision (2026-12-08): the labels from all of nmrshiftdb2 are
+          # committed as data/nmrexp_13c_labels.tar.gz and the table is built from them. A
+          # fixed name, owner, date and order give the same bytes for the same labels.
+          cp nmrexp/assigned_all.tsv nmrexp_13c_labels.tsv
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - \
+            nmrexp_13c_labels.tsv | gzip -9n > nmrexp/nmrexp_13c_labels.tar.gz
+          rm nmrexp_13c_labels.tsv
+          gzip -9 nmrexp/*.tsv
 
       - name: Upload the outputs
         uses: actions/upload-artifact@v4
