@@ -6,7 +6,9 @@ candidates with the known molecular formula come from PubChem, cheap 1D NMR evid
 survivors get shift prediction (HOSE baseline + 3D ring-current/anisotropy
 correction) and optional HSQC/HMBC scoring.
 Two deliverables: the portable C++ engine (native CLI and WebAssembly) and a static
-web client (JavaScript UI). Design: `docs/adr/0002-expert-pipeline-pubchem-web.md`;
+web client (JavaScript UI). Design: `docs/adr/0002-expert-pipeline-pubchem-web.md`
+(engine 1) and `docs/adr/0004-predict-then-compare.md` (engine 2); measured results in
+`docs/results.md`;
 the original proposal (no longer in the repository) is partly superseded by ADR 0002.
 Licensed under Apache-2.0 (`LICENSE`); third-party data keeps its own terms (`NOTICE`).
 
@@ -161,6 +163,9 @@ so the speed gained cannot slip back (the chemist's decision, 2026-11-22; CI med
   (`feat(aniso): add Johnson–Bovey ring current`).
 - Never commit build output, data dumps or secrets. Never bypass hooks.
 - Significant design choices get a short ADR in `docs/adr/`.
+- Document as you go, not at the end (the chemist's rule, 2026-12-07): every reported
+  measurement goes into `docs/results.md` in the PR that produces it, with its data
+  version, reproducing command, date and any GitHub Actions run ID.
 - CI (`.github/workflows/ci.yml`) runs on pull requests only (plus manual dispatch):
   Linux x86_64 `dev`, `asan`, `release` and arm64 `dev`, `release`, plus wasm, web
   (engine + Node tests), lint, the benchmark guard and the commit-gate self-test. No run on push to `main`: PRs must be up to date with

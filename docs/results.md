@@ -1,0 +1,195 @@
+# ARISE measured results
+
+This is a log of every reported measurement: what it was, when, on which data, and how to
+reproduce it. Entries are added as each milestone lands, never reconstructed later. The
+design behind engine 2 is ADR 0004 (`docs/adr/0004-predict-then-compare.md`).
+
+**Where each number comes from.** Every number here was first recorded in the test or
+commit named beside it. That record is authoritative: if the two disagree, this file is
+wrong.
+
+**How to read the ranks.** A rank is the true structure's worst-case position among its
+formula's PubChem candidates, so a tie counts against it. A rank of 1 means first.
+
+**How to run the on-demand reports.** Tests named `DISABLED_…` are reports, not checks.
+They run only on request, in the release build:
+
+    cmake --preset release && cmake --build --preset release
+    build/release/tests/filter/arise_filter_tests --gtest_also_run_disabled_tests \
+        --gtest_filter='<pattern>'
+
+## Data
+
+| Data | Version | Where |
+|---|---|---|
+| nmrshiftdb2 13C extract | nmredata SD file, sha256 `831a31e7…720` (built 2026-11-21, RDKit 2025.09.3) | `tests/data/reference/nmrshiftdb2_13c_all.tsv` (header records the source) |
+| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md` |
+| P2 tuning candidates | 114 records, 8 formulas (PR #43) | `tests/data/reference/nmrshiftdb2_pubchem_matches.tsv` and fixtures |
+| P2b confirmation benchmark | 50 formulas, PubChem fetched 2026-12-07 by workflow run 47744531742 | `tests/data/benchmark/` |
+| NMRexp | Zenodo 17296666, CSV MD5 `4e77af655abf917fdc9a07ff97ad6b55`; CC BY 4.0 | not committed; extracted and self-trained by workflow run 47758269096 |
+
+## Benchmark protocol (P2b)
+
+The rule was fixed by the chemist on 2026-12-06, before any result was seen:
+
+1. Draw 50 formulas, with a fixed seed, from the nmrshiftdb2 formulas that have at least
+   10 records, leaving out the 8 tuning formulas. The draw order is
+   `tests/data/benchmark/formula_order.tsv`, and the test
+   `Provenance.BenchmarkFormulaOrderListsEveryEligibleFormula` checks it.
+2. Skip any formula whose PubChem search has more than 15,000 rows. Three were skipped.
+3. Clean the candidates as the web page cleans them (`io::import_pubchem_csv`).
+4. Leave out a record when:
+   - a carbon has no assigned shift;
+   - its structure is in the training half of the scoring table;
+   - cleaning removed its true structure.
+5. Score once, with the defaults frozen (`ScoreOptions{}`).
+
+The 8 formulas of the P2 benchmark are the tuning set. These 50 are the confirmation set.
+
+## Engine 1: carbon fit (milestone 3c)
+
+The PubChem rank of the true structure by the carbon fit alone, on the 114 tuning
+records, as a median (measured 2026-11-22):
+
+| Evidence | Median rank |
+|---|---|
+| Full DEPT | 38 |
+| No DEPT | 340 |
+| No DEPT, with the chemist's sp2/sp3 counts | 120 |
+
+Source: `DISABLED_PubChemRanksWithoutDeptWithAndWithoutAcceptedCounts`, pattern
+`'*PubChemRanksWithoutDept*'` (about 5 minutes).
+
+## P1: 13C shift table (2026-12-06)
+
+The table was trained on even IDs and tested on odd IDs, with structures seen in training
+removed. Defaults: widest radius 4, and a match from 1 molecule counts.
+
+**Overall:** 156,639 of 156,678 test carbons predicted, mean absolute error (MAE)
+**2.99905 ppm**. For comparison, the literature HOSE figure is 2.85 ppm with 80% of the
+data used for training (Jonas & Kuhn 2019, doi:10.1186/s13321-019-0374-3); here half the
+data trains.
+
+**MAE by the widest radius that matched:**
+
+| Radius | MAE (ppm) |
+|---|---|
+| 4 | 0.761 |
+| 3 | 1.705 |
+| 2 | 2.541 |
+| 1 | 6.090 |
+| 0 | 19.21 |
+
+These are the expected errors in `ScoreOptions`.
+
+**Other settings tried:**
+- A wider radius gains under 0.01 ppm and doubles the table.
+- Requiring 2 or 3 molecules per match raises the MAE to 3.51 and 3.87 ppm.
+
+Source: `tests/predict/shift_holdout_test.cpp`, test `CarbonShiftHoldout.*`.
+
+## P2: ranking by predicted 13C, 114 tuning records (2026-12-06)
+
+Ranked two-fold, ordered by carbon-fit tier then score, with cap 12:
+
+| Typing | Median / p90 / worst | Ranked first | Top 10 |
+|---|---|---|---|
+| Carbon fit alone, full DEPT | 38 / 203 / 282 | | |
+| Full DEPT | 1 / 6 / 21 | 67 | 108 |
+| Edited HSQC (no cross peak = unknown) | 1 / 14 / 95 | 61 | 98 |
+| No types | 4 / 57 / 637 | 35 | 76 |
+
+The cap was tuned on these records:
+- caps 3, 5 and 8 rank worse (first 63, 66 and 67);
+- cap 20 ranks the same as cap 12.
+
+Source: `DISABLED_PubChemRanksWithPredictedShifts`, pattern `'*PubChemRanksWithPredictedShifts*'`.
+
+## P2b: confirmation on the fresh benchmark, 894 records (2026-12-07)
+
+Run once, with the defaults frozen.
+- **Left out:** 147 records with a carbon without a shift, and 28 whose structure was in
+  the scoring table's training half.
+
+| Typing | Median / p90 / worst | Ranked first | Top 10 |
+|---|---|---|---|
+| Carbon fit alone, full DEPT | 45 / 230 / 955 | 12 | 163 |
+| Full DEPT | 1 / 8 / 262 | 495 (55%) | 826 (92%) |
+| Edited HSQC (no cross peak = unknown) | 2 / 26 / 1326 | 408 | 706 |
+| No types | 6 / 108 / 2376 | 229 | 517 |
+
+The tuning set gave 59% first and 95% top 10 with full DEPT, so the defaults hold up on
+new formulas.
+
+Source: `DISABLED_FreshBenchmarkRanksWithPredictedShifts`, pattern
+`'*FreshBenchmarkRanksWithPredictedShifts*'` (about 7 minutes).
+
+## HSQC realism (2026-12-07)
+
+**On BMRB's real 13C and HSQC lists**, aligned blind (no assignments used), at 0.1, 0.2,
+0.3 and 0.5 ppm:
+
+| Effect | 0.1 ppm | 0.2 ppm | 0.3 ppm | 0.5 ppm | Total peaks |
+|---|---|---|---|---|---|
+| Protonated peaks with no cross peak | 25.8% | 13.3% | 6.5% | 2.2% | 3,928 |
+| Quaternary peaks that pick up a cross peak | 0.9% | 1.6% | 2.3% | 3.3% | 1,415 |
+
+Crowding alone accounts for 3/13, 16/23, 24/33 and 40/47 of the pick-ups.
+
+Source: `DISABLED_HsqcRealismOnBmrb`.
+
+**On the P2b benchmark, with those errors in**, ordered by tier then score. Shown as
+median / p90 / worst, then ranked first, then top 10:
+
+| Tolerance | Sign right | Sign flipped | Sign chosen by ARISE |
+|---|---|---|---|
+| 0.1 ppm | 3 / 43 / 479; 341; 647 | 657 / 3536 / 10507; 5; 29 | right in 847: 3 / 72 / 6334; 328; 609 |
+| 0.3 ppm | 2 / 36 / 1241; 392; 680 | 747 / 3947 / 11644; 4; 23 | right in 855: 2 / 53 / 5599; 380; 647 |
+
+Source: `DISABLED_FreshBenchmarkRanksWithRealisticHsqc` (about 8 minutes).
+
+**Decision (the chemist, 2026-12-07).** No separate HSQC typing route; P4 handles HSQC as
+a whole (ADR 0004).
+
+## P3: NMRexp self-training (2026-12-07)
+
+**Workflow run 47758269096** (`.github/workflows/build-nmrexp.yml`, commit `0ebe57a`):
+- 924,040 spectra kept;
+- about 670,000 self-trained, giving 2.6 million carbon labels;
+- `scripts/build_nmrexp.py` leaves out every molecule whose InChI skeleton is in the
+  nmrshiftdb2 extract. As a result, no label had to be dropped by structure in any
+  measurement below.
+
+**Shift error on the held-out half:**
+
+| Table | Odd half, base on even IDs (ppm) | Even half, base on odd IDs (ppm) |
+|---|---|---|
+| Base alone | 2.999 | 2.971 |
+| Base plus every NMRexp label | 2.945 | 2.928 |
+| Base with only its gaps filled from NMRexp | **2.906** | **2.879** |
+
+Run with:
+
+    arise_self_train_shifts --evaluate <extract> <assigned_even.tsv> even
+
+and the same with `odd` for the second column.
+
+**Ranking on the P2b benchmark, 894 records**, ordered by tier then score:
+
+| Typing | Ranked first | Top 10 | Worst | Better / same / worse |
+|---|---|---|---|---|
+| Full DEPT | 495 → **516** | 826 → 825 | 262 → **190** | 206 / 609 / 79 |
+| Edited HSQC | 408 → **417** | 706 → **721** | 1326 → **920** | 311 / 484 / 99 |
+| No types | 229 → **237** | 517 → **542** | 2376 → **982** | 459 / 285 / 150 |
+
+How to run it:
+1. Build each filled table with
+   `arise_self_train_shifts --write-table <extract> <assigned_even.tsv> even <even.arst>`,
+   and the same for odd.
+2. Run the report with `ARISE_FILLED_TABLES=<even.arst>:<odd.arst>` set, pattern
+   `'*NmrexpFilledTables*'` (about 14 minutes).
+
+Source: PR #53.
+
+**Size:** each filled table is 27.7 MB, or 16.3 MB gzip-compressed. That is inside the
+40 MB budget.
