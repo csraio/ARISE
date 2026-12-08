@@ -26,6 +26,9 @@ struct CarbonFit {
     /// and at most (.most).
     int environments_fewest = 0;
     int environments_most = 0;
+    /// The candidate's chem::nmr_equivalence().most class of each atom, as the fit computed
+    /// it, so scoring by predicted shifts (predict::score_carbons) does not compute it again.
+    std::vector<std::size_t> most_classes;
     /// Remarks that do not change the tier, e.g. "assumes 1 overlapping peak".
     std::vector<std::string> notes;
 

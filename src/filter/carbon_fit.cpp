@@ -207,6 +207,7 @@ CarbonFit fit_carbons(const chem::Molecule& molecule,
     CarbonFit fit;
     fit.environments_fewest = chem::carbon_environments(molecule, equivalence.fewest);
     fit.environments_most = static_cast<int>(environments.size());
+    fit.most_classes = equivalence.most;
     const auto count = static_cast<int>(peaks.size());
     fit.assumed_overlaps = std::max(0, fit.environments_fewest - count);
     if (fit.assumed_overlaps > 0) {

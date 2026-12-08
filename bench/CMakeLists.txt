@@ -2,7 +2,7 @@
 # benchmark data are embedded through the test fixtures, so it builds with the tests.
 add_library(arise_bench_pipeline STATIC prune_pipeline.cpp snapshot.cpp)
 target_include_directories(arise_bench_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(arise_bench_pipeline PUBLIC arise::filter arise::io)
+target_link_libraries(arise_bench_pipeline PUBLIC arise::filter arise::io arise::predict arise_group_shifts)
 arise_set_warnings(arise_bench_pipeline)
 
 add_executable(arise_bench arise_bench.cpp)

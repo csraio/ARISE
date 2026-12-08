@@ -107,13 +107,30 @@ std::string strings(const std::vector<std::string>& items) {
     return array(items, [](const std::string& item) { return json_string(item); });
 }
 
+std::string pairing(const predict::GroupPairing& g) {
+    return "{\"atoms\":" + array(g.atoms, [](std::size_t atom) { return number(atom); }) +
+           ",\"predicted\":" + (g.predicted ? number(*g.predicted) : std::string{"null"}) +
+           ",\"radius\":" + number(g.radius) + ",\"peak\":" + number(g.peak) +
+           ",\"cost\":" + rate(g.cost) + ",\"overlap\":" + (g.overlap ? "true" : "false") + "}";
+}
+
+std::string prediction(const std::optional<predict::CarbonScore>& p) {
+    if (!p) {
+        return "null";
+    }
+    return "{\"score\":" + rate(p->score) + ",\"unexplained\":" + number(p->unexplained) +
+           ",\"overlaps\":" + number(p->overlaps) + ",\"groups\":" + array(p->groups, pairing) +
+           "}";
+}
+
 std::string candidate(const RankedCandidate& c) {
     return "{\"cid\":" + std::to_string(c.cid) + ",\"smiles\":" + json_string(c.smiles) +
            ",\"tier\":" + json_string(filter::to_string(c.verdict.tier)) +
            ",\"reasons\":" + strings(c.verdict.reasons) + ",\"notes\":" + strings(c.notes) +
            ",\"assumed_overlaps\":" + number(c.assumed_overlaps) +
            ",\"environments_fewest\":" + number(c.environments_fewest) +
-           ",\"environments_most\":" + number(c.environments_most) + "}";
+           ",\"environments_most\":" + number(c.environments_most) +
+           ",\"prediction\":" + prediction(c.prediction) + "}";
 }
 
 // The evidence of `group` from both spectra, 13C first, comma-separated ("" if none).

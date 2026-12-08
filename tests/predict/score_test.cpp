@@ -158,6 +158,31 @@ TEST(ScoreCarbons, CarbonsWithoutAPredictionCostOneExpectedError) {
     }
 }
 
+// Given the classes the carbon fit already computed, scoring gives exactly what it gives
+// when it computes them itself (ADR 0004's 0.3 s budget: nmr_equivalence once per candidate).
+TEST(ScoreCarbons, PrecomputedClassesGiveTheSameScore) {
+    const auto toluene = named("Toluene");
+    const auto table = table_of(toluene);
+    for (const auto* name : {"Toluene", "P-Xylene", "Benzene", "Acetophenone", "Linalool"}) {
+        const auto m = named(name);
+        for (const auto& peaks : {own_peaks(toluene), own_peaks(m)}) {
+            const auto computed = score_carbons(m, peaks, table);
+            const auto given = score_carbons(m, arise::chem::nmr_equivalence(m).most, peaks, table);
+            ASSERT_TRUE(computed && given) << name;
+            EXPECT_EQ(given.value(), computed.value()) << name;
+        }
+    }
+}
+
+TEST(ScoreCarbons, PrecomputedClassesMustHaveOneClassPerAtom) {
+    const auto toluene = named("Toluene");
+    auto classes = arise::chem::nmr_equivalence(toluene).most;
+    classes.pop_back();
+    const auto scored = score_carbons(toluene, classes, own_peaks(toluene), table_of(toluene));
+    ASSERT_FALSE(scored);
+    EXPECT_EQ(scored.error().code, arise::core::ErrorCode::InvalidArgument);
+}
+
 TEST(ScoreCarbons, RejectsBadInput) {
     const auto toluene = named("Toluene");
     const auto table = table_of(toluene);

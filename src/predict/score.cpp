@@ -32,8 +32,8 @@ double median_of(std::vector<double> values) {
 // The candidate's carbon groups (nmr_equivalence's `most` partition), in order of first
 // atom, each with the median prediction of its atoms and the narrowest radius they matched.
 std::vector<Group> carbon_groups(const chem::Molecule& molecule,
+                                 std::span<const std::size_t> classes,
                                  const std::vector<ShiftPrediction>& predictions) {
-    const auto classes = chem::nmr_equivalence(molecule).most;
     std::map<std::size_t, std::size_t> group_of_class;
     std::vector<Group> groups;
     for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
@@ -167,8 +167,24 @@ core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
     if (const auto problem = check(peaks, options)) {
         return *problem;
     }
-    const auto groups =
-        carbon_groups(molecule, predict_carbon_shifts(molecule, table, options.predict));
+    return score_carbons(molecule, chem::nmr_equivalence(molecule).most, peaks, table, options);
+}
+
+core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
+                                        std::span<const std::size_t> most_classes,
+                                        std::span<const nmr1d::CarbonAssignment> peaks,
+                                        const ShiftTable& table, const ScoreOptions& options) {
+    if (const auto problem = check(peaks, options)) {
+        return *problem;
+    }
+    if (most_classes.size() != molecule.atoms().size()) {
+        return core::Error{
+            .code = core::ErrorCode::InvalidArgument,
+            .message = "score_carbons: the equivalence classes need one class per atom",
+        };
+    }
+    const auto groups = carbon_groups(molecule, most_classes,
+                                      predict_carbon_shifts(molecule, table, options.predict));
     const std::size_t p = peaks.size();
     const std::size_t g = groups.size();
     CarbonScore result;

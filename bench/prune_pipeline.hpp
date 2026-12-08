@@ -8,6 +8,8 @@
 #include "arise/filter/hybridization.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/score.hpp"
+#include "arise/predict/shift_table.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -83,6 +85,19 @@ struct Parsed {
 /// Stage 4: filter::order_by_fit.
 [[nodiscard]] std::vector<std::size_t> rank(std::span<const filter::CarbonFit> fits);
 
+/// The 13C shift table the scoring stage uses: predict::ShiftTable::build (radius 4) over
+/// every readable record of `extract_text` (the nmrshiftdb2 13C extract's format). Setup,
+/// not timed. The shipped table is this one with its gaps filled from NMRexp, which only
+/// adds surroundings, so lookups here cost about what they cost there.
+[[nodiscard]] predict::ShiftTable benchmark_table(std::string_view extract_text);
+
+/// Stage 5 (the engine-2 plan, P2): predict::score_carbons with default options on every
+/// candidate the hard checks and the carbon fit did not eliminate; none for an eliminated
+/// one. InvalidArgument when `fits` does not hold one fit per molecule.
+[[nodiscard]] core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table);
+
 /// Timing statistics of repeated runs, in milliseconds.
 struct Summary {
     double min = 0;
@@ -93,11 +108,14 @@ struct Summary {
 /// InvalidArgument for no samples or a sample that is negative or not finite.
 [[nodiscard]] core::Result<Summary> summarize(std::vector<double> samples_ms);
 
-/// arise_bench's options: "--runs N" (N >= 1, default 15) and "--budget-ms X" (X > 0;
-/// none by default). InvalidArgument for anything else.
+/// arise_bench's options: "--runs N" (N >= 1, default 15), "--budget-ms X" (X > 0; none by
+/// default) and "--table FILE" (a predict::ShiftTable file to score with instead of the one
+/// built from the compiled-in extract, such as the shipped table; read natively only).
+/// InvalidArgument for anything else.
 struct Options {
     std::size_t runs = 15;
     std::optional<double> budget_ms;
+    std::optional<std::string> table_path;
 };
 [[nodiscard]] core::Result<Options> parse_options(std::span<const std::string_view> args);
 

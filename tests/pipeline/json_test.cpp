@@ -286,10 +286,58 @@ TEST(PipelineJson, Ranking) {
                   R"(","reason":")" + duplicate + R"("}],"candidates":[{"cid":)" +
                   std::to_string(first.cid) + R"(,"smiles":")" + acetone + R"(","tier":")" +
                   active + R"(","reasons":[],"notes":["assumes 1 overlapping peak"],)" +
-                  R"("assumed_overlaps":1,"environments_fewest":2,"environments_most":2},)" +
-                  R"({"cid":)" + std::to_string(second.cid) + R"(,"smiles":")" + oxide +
-                  R"(","tier":")" + eliminated + R"(","reasons":["no \"ketone\""],"notes":[],)" +
-                  R"("assumed_overlaps":0,"environments_fewest":0,"environments_most":0}]})");
+                  R"("assumed_overlaps":1,"environments_fewest":2,"environments_most":2,)" +
+                  R"("prediction":null},)" + R"({"cid":)" + std::to_string(second.cid) +
+                  R"(,"smiles":")" + oxide + R"(","tier":")" + eliminated +
+                  R"(","reasons":["no \"ketone\""],"notes":[],)" +
+                  R"("assumed_overlaps":0,"environments_fewest":0,"environments_most":0,)" +
+                  R"("prediction":null}]})");
+}
+
+// A candidate scored by predicted 13C shifts (ADR 0004) carries its score and, per carbon
+// group, the atoms, the prediction, the widest radius matched, the peak and the cost.
+TEST(PipelineJson, RankedCandidateWithAPrediction) {
+    arise::pipeline::Ranking ranking;
+    ranking.formula = "C3H6O";
+    arise::pipeline::RankedCandidate scored;
+    scored.cid = 180;
+    scored.smiles = arise::test::compound_smiles("Acetone");
+    scored.verdict = {.tier = arise::filter::Tier::Active, .reasons = {}};
+    scored.prediction = arise::predict::CarbonScore{
+        .score = 0.12345,
+        .unexplained = 1,
+        .overlaps = 0,
+        .groups =
+            {
+                {
+                    .atoms = {0, 3},
+                    .predicted = arise::core::Ppm{30.85},
+                    .radius = 4,
+                    .peak = 1,
+                    .cost = 0.0625,
+                    .overlap = false,
+                },
+                {
+                    .atoms = {1},
+                    .predicted = std::nullopt,
+                    .radius = -1,
+                    .peak = 0,
+                    .cost = 1,
+                    .overlap = true,
+                },
+            },
+    };
+    ranking.candidates = {scored};
+    const std::string active{arise::filter::to_string(arise::filter::Tier::Active)};
+    EXPECT_EQ(to_json(ranking),
+              R"({"formula":"C3H6O","rows":0,"removed":[],"candidates":[{"cid":180,)"
+              R"("smiles":")" +
+                  scored.smiles + R"(","tier":")" + active +
+                  R"(","reasons":[],"notes":[],"assumed_overlaps":0,"environments_fewest":0,)"
+                  R"("environments_most":0,"prediction":{"score":0.123,"unexplained":1,)"
+                  R"("overlaps":0,"groups":[{"atoms":[0,3],"predicted":30.85,"radius":4,)"
+                  R"("peak":1,"cost":0.063,"overlap":false},{"atoms":[1],"predicted":null,)"
+                  R"("radius":-1,"peak":0,"cost":1,"overlap":true}]}}]})");
 }
 
 TEST(PipelineJson, EmptyRanking) {

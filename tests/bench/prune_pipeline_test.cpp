@@ -5,6 +5,7 @@
 #include "prune_pipeline.hpp"
 
 #include "arise/chem/perception.hpp"
+#include "arise/predict/score.hpp"
 #include "pubchem_fixture.hpp"
 #include "reference_fixtures.hpp"
 
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -210,6 +212,82 @@ TEST(BenchmarkChain, RanksExactlyAsTheFilterFunctionsDo) {
     EXPECT_EQ(arise::bench::rank(fits.value()), arise::filter::order_by_fit(direct));
 }
 
+// The first `records` data lines of the nmrshiftdb2 13C extract, comments kept: a small
+// table is enough to check that the scoring stage adds nothing of its own.
+std::string extract_head(std::size_t records) {
+    const auto all = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
+    std::size_t end = 0;
+    std::size_t data = 0;
+    while (end < all.size() && data < records) {
+        const auto next = all.find('\n', end);
+        data += all[end] == '#' ? 0U : 1U;
+        end = next == std::string::npos ? all.size() : next + 1;
+    }
+    return all.substr(0, end);
+}
+
+TEST(BenchmarkTable, BuildsTheShiftTableFromTheExtract) {
+    const auto table = arise::bench::benchmark_table(extract_head(300));
+    EXPECT_EQ(table.max_radius(), 4);
+    for (int radius = 0; radius <= 4; ++radius) {
+        EXPECT_GT(table.entries(radius), 0U) << radius;
+    }
+    EXPECT_EQ(arise::bench::benchmark_table("").entries(0), 0U);
+}
+
+// predict::score_carbons called directly, or none if it fails.
+std::optional<arise::predict::CarbonScore> direct_score(
+    const arise::chem::Molecule& molecule, const std::vector<arise::nmr1d::CarbonAssignment>& peaks,
+    const arise::predict::ShiftTable& table) {
+    auto scored = arise::predict::score_carbons(molecule, peaks, table);
+    EXPECT_TRUE(scored);
+    return scored ? std::optional{std::move(scored).value()} : std::nullopt;
+}
+
+// Each score is score_carbons' own, none for an eliminated candidate; returns how many
+// were scored.
+std::size_t expect_direct_scores(
+    const std::vector<arise::chem::Molecule>& molecules,
+    const std::vector<arise::filter::CarbonFit>& fits,
+    const std::vector<std::optional<arise::predict::CarbonScore>>& scores,
+    const std::vector<arise::nmr1d::CarbonAssignment>& peaks,
+    const arise::predict::ShiftTable& table) {
+    std::size_t scored = 0;
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        const bool eliminated = fits[i].verdict.tier == Tier::Eliminated;
+        const auto expected = eliminated ? std::nullopt : direct_score(molecules[i], peaks, table);
+        EXPECT_EQ(scores[i], expected) << i;
+        scored += eliminated ? 0U : 1U;
+    }
+    return scored;
+}
+
+TEST(BenchmarkChain, ScoresExactlyAsScoreCarbonsDoes) {
+    const auto parsed = small_search();
+    const auto table = arise::bench::benchmark_table(extract_head(300));
+    arise::bench::Evidence evidence;
+    evidence.peaks = benchmark_case().peaks;
+    // Confirming no OH/NH eliminates some candidates, which must get no score.
+    evidence.exchangeable = arise::filter::ConfirmedExchangeable{.min = 0, .max = 0};
+    const auto fits = arise::bench::prune(parsed.molecules, evidence);
+    ASSERT_TRUE(fits);
+    const auto scores = arise::bench::score(parsed.molecules, fits.value(), evidence.peaks, table);
+    ASSERT_TRUE(scores);
+    ASSERT_EQ(scores.value().size(), parsed.molecules.size());
+    EXPECT_GT(
+        expect_direct_scores(parsed.molecules, fits.value(), scores.value(), evidence.peaks, table),
+        0U);
+}
+
+TEST(BenchmarkChain, ScoringNeedsOneFitPerMolecule) {
+    const auto parsed = small_search();
+    const auto table = arise::bench::benchmark_table(extract_head(50));
+    const std::vector<arise::filter::CarbonFit> fits(parsed.molecules.size() + 1);
+    const auto scores = arise::bench::score(parsed.molecules, fits, benchmark_case().peaks, table);
+    ASSERT_FALSE(scores);
+    EXPECT_EQ(scores.error().code, ErrorCode::InvalidArgument);
+}
+
 // Indices whose Eliminated verdict disagrees with the molecule having OH/NH protons.
 std::vector<std::size_t> elimination_mismatches(const std::vector<arise::chem::Molecule>& molecules,
                                                 const std::vector<arise::filter::CarbonFit>& fits) {
@@ -332,6 +410,10 @@ TEST(BenchmarkOptions, DefaultsAndValues) {
     const auto decimal = options({"--budget-ms", "2.5"});
     ASSERT_TRUE(decimal);
     EXPECT_EQ(decimal.value().budget_ms, 2.5);
+    EXPECT_FALSE(none.value().table_path);
+    const auto table = options({"--table", "shipped.arst"});
+    ASSERT_TRUE(table);
+    EXPECT_EQ(table.value().table_path, std::optional<std::string>{"shipped.arst"});
 }
 
 TEST(BenchmarkOptions, RejectsBadArguments) {
@@ -345,6 +427,8 @@ TEST(BenchmarkOptions, RejectsBadArguments) {
              {"--budget-ms", "-1"},
              {"--budget-ms", "fast"},
              {"--budget-ms"},
+             {"--table"},
+             {"--table", ""},
              {"--verbose"},
          }) {
         const auto result = options(args);

@@ -263,17 +263,60 @@ std::size_t ShiftTable::entries(int radius) const noexcept {
                : radii_[static_cast<std::size_t>(radius)].size();
 }
 
+namespace {
+
+// The index of the first entry whose code is not below `code` (entries.size() if none), as
+// std::lower_bound finds it. Codes are hashes spread evenly over 64 bits, so the search
+// starts where `code` would sit if they were exactly even, gallops outward in doubling steps
+// until the answer is bracketed, and binary-searches only that bracket: a step or two on
+// real tables instead of ~20 scattered reads, and still exact for any spread.
+std::size_t lower_index(const std::vector<ShiftTable::Entry>& entries, std::uint64_t code) {
+    const std::size_t n = entries.size();
+    if (n == 0) {
+        return 0;
+    }
+    // code / 2^64 * n without overflow: n is below 2^32 (read() takes a u32 count).
+    const auto guess =
+        static_cast<std::size_t>(((code >> 32U) * static_cast<std::uint64_t>(n)) >> 32U);
+    std::size_t lo = 0;
+    std::size_t hi = 0;
+    std::size_t step = 1;
+    if (entries[guess].code >= code) {  // the answer is at or before the guess
+        hi = guess;
+        lo = hi >= step ? hi - step : 0;
+        while (lo > 0 && entries[lo].code >= code) {
+            hi = lo;
+            step *= 2;
+            lo = hi >= step ? hi - step : 0;
+        }
+    } else {  // the answer is after the guess
+        lo = guess + 1;
+        hi = lo;
+        while (hi < n && entries[hi].code < code) {
+            lo = hi + 1;
+            hi = std::min(n, hi + step);
+            step *= 2;
+        }
+    }
+    const auto begin = entries.begin();
+    const auto found = std::lower_bound(
+        begin + static_cast<std::ptrdiff_t>(lo), begin + static_cast<std::ptrdiff_t>(hi), code,
+        [](const ShiftTable::Entry& entry, std::uint64_t wanted) { return entry.code < wanted; });
+    return static_cast<std::size_t>(found - begin);
+}
+
+}  // namespace
+
 std::optional<CodeStats> ShiftTable::find(int radius, std::uint64_t code) const {
     if (radius < 0 || static_cast<std::size_t>(radius) >= radii_.size()) {
         return std::nullopt;
     }
     const auto& entries = radii_[static_cast<std::size_t>(radius)];
-    const auto found = std::lower_bound(
-        entries.begin(), entries.end(), code,
-        [](const Entry& entry, std::uint64_t wanted) { return entry.code < wanted; });
-    if (found == entries.end() || found->code != code) {
+    const std::size_t at = lower_index(entries, code);
+    if (at == entries.size() || entries[at].code != code) {
         return std::nullopt;
     }
+    const auto found = entries.begin() + static_cast<std::ptrdiff_t>(at);
     return CodeStats{
         .median = core::Ppm{static_cast<double>(found->median) / kUnitsPerPpm},
         .spread = core::Ppm{static_cast<double>(found->spread) / kUnitsPerPpm},
