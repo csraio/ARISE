@@ -29,6 +29,21 @@
   recomputes it from `tests/data/reference/nmrshiftdb2_1h_all.tsv`, and another holds the
   round-1 windows to the builder's independent RDKit measurement.
 
+- `nmrexp_13c_labels.tar.gz`: the 13C assignments ARISE made itself for NMRexp's
+  unassigned spectra (the engine-2 plan, P3; the chemist's decision, 2026-12-08, to commit
+  these and build the shift table from them). Made on GitHub Actions by
+  `.github/workflows/build-nmrexp.yml`:
+  - `scripts/build_nmrexp.py` extracts the spectra;
+  - `tools/self_train_shifts` assigns them with a table built from all of nmrshiftdb2,
+    keeping only confident one-to-one pairs.
+
+  The file's header records the run, the source checksum and the licences. CMake unpacks it
+  at configure time. Tests check the header, check every record against the run's
+  reported counts, check that no labelled molecule is an nmrshiftdb2 record, and check that
+  the gap-filled table fits the download budget (`tests/predict/nmrexp_labels_test.cpp`).
+  It contains information from NMRexp under CC BY 4.0 (`NMREXP_NOTICE.md`) and was
+  assigned with nmrshiftdb2 data (licence below).
+
 `group_shifts.tsv`, `group_proton_shifts.tsv` and `hybridization_shifts.tsv` contain
 information from nmrshiftdb2 (www.nmrshiftdb.org), which is
 made available here under the nmrshiftdb2 Database License (`NMRSHIFTDB2_LICENSE.txt`).

@@ -1,0 +1,11 @@
+#pragma once
+// Where CMake unpacked the committed NMRexp labels (data/nmrexp_13c_labels.tar.gz; see
+// tests/CMakeLists.txt). Generated; only native tests read the file.
+
+#include <string_view>
+
+namespace arise::test {
+
+inline constexpr std::string_view kNmrexpLabelsPath = "@ARISE_NMREXP_LABELS_PATH@";
+
+}  // namespace arise::test
