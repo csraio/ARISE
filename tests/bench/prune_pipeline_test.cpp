@@ -480,6 +480,15 @@ TEST(BenchmarkOptions, DefaultsAndValues) {
     const auto decimal = options({"--budget-ms", "2.5"});
     ASSERT_TRUE(decimal);
     EXPECT_EQ(decimal.value().budget_ms, 2.5);
+    EXPECT_FALSE(none.value().score_budget_ms);
+    const auto both = options({"--budget-ms", "300", "--score-budget-ms", "250"});
+    ASSERT_TRUE(both);
+    EXPECT_EQ(both.value().budget_ms, 300.0);
+    EXPECT_EQ(both.value().score_budget_ms, 250.0);
+    const auto score_only = options({"--score-budget-ms", "2.5"});
+    ASSERT_TRUE(score_only);
+    EXPECT_FALSE(score_only.value().budget_ms);
+    EXPECT_EQ(score_only.value().score_budget_ms, 2.5);
     EXPECT_FALSE(none.value().table_path);
     const auto table = options({"--table", "shipped.arst"});
     ASSERT_TRUE(table);
@@ -497,6 +506,10 @@ TEST(BenchmarkOptions, RejectsBadArguments) {
              {"--budget-ms", "-1"},
              {"--budget-ms", "fast"},
              {"--budget-ms"},
+             {"--score-budget-ms", "0"},
+             {"--score-budget-ms", "-1"},
+             {"--score-budget-ms", "fast"},
+             {"--score-budget-ms"},
              {"--table"},
              {"--table", ""},
              {"--verbose"},

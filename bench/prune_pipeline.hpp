@@ -120,12 +120,14 @@ struct Summary {
 [[nodiscard]] core::Result<Summary> summarize(std::vector<double> samples_ms);
 
 /// arise_bench's options: "--runs N" (N >= 1, default 15), "--budget-ms X" (X > 0; none by
-/// default) and "--table FILE" (a predict::ShiftTable file to score with instead of the one
-/// built from the compiled-in extract, such as the shipped table; read natively only).
-/// InvalidArgument for anything else.
+/// default; for the slowest scenario's median pruning total), "--score-budget-ms X" (X > 0;
+/// none by default; for the slowest scenario's median scoring time) and "--table FILE" (a
+/// predict::ShiftTable file to score with instead of the one built from the compiled-in extract,
+/// such as the shipped table; read natively only). InvalidArgument for anything else.
 struct Options {
     std::size_t runs = 15;
     std::optional<double> budget_ms;
+    std::optional<double> score_budget_ms;
     std::optional<std::string> table_path;
 };
 [[nodiscard]] core::Result<Options> parse_options(std::span<const std::string_view> args);

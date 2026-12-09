@@ -379,13 +379,14 @@ core::Result<Options> parse_options(std::span<const std::string_view> args) {
                                std::string{value} + "'");
             }
             options.runs = static_cast<std::size_t>(*runs);
-        } else if (args[i] == "--budget-ms") {
+        } else if (args[i] == "--budget-ms" || args[i] == "--score-budget-ms") {
             const auto budget = io::parse_decimal(value);
             if (!budget || !std::isfinite(budget.value()) || budget.value() <= 0) {
-                return invalid("--budget-ms needs a positive number, got '" + std::string{value} +
-                               "'");
+                return invalid(std::string{args[i]} + " needs a positive number, got '" +
+                               std::string{value} + "'");
             }
-            options.budget_ms = budget.value();
+            (args[i] == "--budget-ms" ? options.budget_ms : options.score_budget_ms) =
+                budget.value();
         } else if (args[i] == "--table") {
             if (value.empty()) {
                 return invalid("--table needs a file name");

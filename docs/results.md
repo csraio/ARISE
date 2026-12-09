@@ -240,6 +240,9 @@ native and **393 ms in wasm** (GitHub Actions run 48234934164, `benchmark` job),
   native 219 → **132 ms**, wasm 393 → **163 ms** (no-DEPT case 134 ms native, 177 ms wasm),
   inside the 0.3 s budget. Pruning totals stay inside the 300 ms guard (157 ms native,
   197 ms wasm).
+- **Guard (the chemist's decision, 2026-12-09):** CI's `benchmark (300 ms guard)` job now
+  also runs `--score-budget-ms 300`, so it fails when the slowest scenario's median scoring
+  time is over 0.3 s, natively or in wasm.
 
 **Decision (the chemist, 2026-12-08).** P3 ships: the shipped 13C table is nmrshiftdb2
 with its gaps filled from NMRexp. P3b, a small neural network trained by ARISE, is shelved

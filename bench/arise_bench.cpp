@@ -3,8 +3,9 @@
 // every surviving candidate by predicted 13C shifts (ADR 0004 budget: 0.3 s), reported
 // apart from the pruning total. The data are compiled in, so the same program runs
 // natively and under Node.
-//   usage: arise_bench [--runs N] [--budget-ms X] [--table FILE]
-// With --budget-ms, exits 1 when the slowest scenario's median total exceeds X; 2 on errors.
+//   usage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y] [--table FILE]
+// Exits 1 when the slowest scenario's median pruning total exceeds X (--budget-ms) or its
+// median scoring time exceeds Y (--score-budget-ms); 2 on errors.
 #include "prune_pipeline.hpp"
 #include "reference_fixtures.hpp"
 
@@ -148,6 +149,29 @@ void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, 
     }
 }
 
+// The largest median over the scenarios' samples.
+arise::core::Result<double> slowest_median(std::span<const std::vector<double>> per_scenario) {
+    double slowest = 0;
+    for (const auto& times : per_scenario) {
+        const auto summary = arise::bench::summarize(times);
+        if (!summary) {
+            return summary.error();
+        }
+        slowest = std::max(slowest, summary.value().median);
+    }
+    return slowest;
+}
+
+// Prints how `slowest_ms` compares with `budget_ms`, if there is one; the exit code it earns.
+int report_budget(std::string_view what, double slowest_ms, std::optional<double> budget_ms) {
+    const auto code = arise::bench::exit_code(slowest_ms, budget_ms);
+    if (budget_ms) {
+        std::cout << "budget " << *budget_ms << " ms for the slowest median " << what << " ("
+                  << slowest_ms << " ms): " << (code == 0 ? "within" : "OVER") << "\n";
+    }
+    return code;
+}
+
 // The table to score with: read from `path`, or built from the compiled-in extract.
 arise::core::Result<arise::predict::ShiftTable> scoring_table(
     const std::optional<std::string>& path) {
@@ -177,7 +201,8 @@ int run(std::span<char*> raw) {
     const auto options = arise::bench::parse_options(args);
     if (!options) {
         std::cerr << options.error().message
-                  << "\nusage: arise_bench [--runs N] [--budget-ms X] [--table FILE]\n";
+                  << "\nusage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y] "
+                     "[--table FILE]\n";
         return kErrorExit;
     }
     const auto spectrum = arise::test::join_chunks(arise::test::kBenchmarkSpectrumChunks);
@@ -204,21 +229,17 @@ int run(std::span<char*> raw) {
         }
     }
     print_report(benchmark_case.value(), samples, options.value().runs);
-    double slowest = 0;
-    for (const auto& totals : samples.total) {
-        const auto summary = arise::bench::summarize(totals);
-        if (!summary) {
-            std::cerr << summary.error().message << "\n";
-            return kErrorExit;
-        }
-        slowest = std::max(slowest, summary.value().median);
+    const auto slowest_total = slowest_median(samples.total);
+    const auto slowest_score = slowest_median(samples.score);
+    if (!slowest_total || !slowest_score) {
+        std::cerr << (slowest_total ? slowest_score : slowest_total).error().message << "\n";
+        return kErrorExit;
     }
-    const auto code = arise::bench::exit_code(slowest, options.value().budget_ms);
-    if (options.value().budget_ms) {
-        std::cout << "budget " << *options.value().budget_ms << " ms for the slowest median total ("
-                  << slowest << " ms): " << (code == 0 ? "within" : "OVER") << "\n";
-    }
-    return code;
+    const auto total_code =
+        report_budget("total", slowest_total.value(), options.value().budget_ms);
+    const auto score_code =
+        report_budget("scoring time", slowest_score.value(), options.value().score_budget_ms);
+    return std::max(total_code, score_code);
 }
 
 }  // namespace
