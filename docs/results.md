@@ -236,7 +236,10 @@ native and **393 ms in wasm** (GitHub Actions run 48234934164, `benchmark` job),
   benchmark's pruning stage now keeps every kept candidate's perception for the scoring
   stage, which adds about 15 ms to its native pruning total; the pipeline keeps one at a
   time.
-- **CI:** to be filled in from this PR's benchmark job.
+- **CI (GitHub Actions run 48241402457, `benchmark` job, medians of 5 runs):** worst case
+  native 219 → **132 ms**, wasm 393 → **163 ms** (no-DEPT case 134 ms native, 177 ms wasm),
+  inside the 0.3 s budget. Pruning totals stay inside the 300 ms guard (157 ms native,
+  197 ms wasm).
 
 **Decision (the chemist, 2026-12-08).** P3 ships: the shipped 13C table is nmrshiftdb2
 with its gaps filled from NMRexp. P3b, a small neural network trained by ARISE, is shelved
