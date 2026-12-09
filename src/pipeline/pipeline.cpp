@@ -66,18 +66,22 @@ core::Result<std::uint64_t> cid_of(const io::Candidate& candidate) {
     return cid;
 }
 
-// A candidate's fit, and its molecule when the fit did not eliminate it (kept for scoring).
+// A candidate's fit, and when the fit did not eliminate it, its molecule and perception
+// (kept for scoring, so it does not repeat the fit's ring and aromaticity work).
 struct Assessed {
     filter::CarbonFit fit;
     std::optional<chem::Molecule> molecule;
+    std::optional<chem::Perception> perception;
 };
 
 // The candidate's fit: Eliminated when its SMILES does not read or it violates a confirmed
-// group; otherwise the carbon fit.
+// group; otherwise the carbon fit, with the molecule's perception left in `perception`
+// (made only for candidates the groups keep).
 core::Result<filter::CarbonFit> fit_of(const chem::Molecule& molecule,
                                        std::span<const nmr1d::CarbonAssignment> peaks,
                                        const filter::ConfirmedGroups& confirmed,
-                                       filter::SuggestOptions options) {
+                                       filter::SuggestOptions options,
+                                       std::optional<chem::Perception>& perception) {
     filter::CarbonFit fit;
     auto groups = filter::check_confirmed_groups(molecule, confirmed);
     if (!groups.ok()) {
@@ -87,7 +91,8 @@ core::Result<filter::CarbonFit> fit_of(const chem::Molecule& molecule,
         fit.verdict = std::move(groups).value();
         return fit;
     }
-    auto carbon = filter::check_carbon_fit(molecule, peaks, options);
+    perception.emplace(molecule);
+    auto carbon = filter::check_carbon_fit(molecule, *perception, peaks, options);
     if (!carbon.ok() || groups.value().tier == filter::Tier::Active) {
         return carbon;
     }
@@ -113,14 +118,19 @@ core::Result<Assessed> assess(const io::Candidate& candidate,
                                              molecule.error().message);
         return unread;
     }
-    auto fit = fit_of(molecule.value(), peaks, confirmed, options);
+    std::optional<chem::Perception> perception;
+    auto fit = fit_of(molecule.value(), peaks, confirmed, options, perception);
     if (!fit.ok()) {
         return std::move(fit).error();
     }
     const bool kept = fit.value().verdict.tier != filter::Tier::Eliminated;
+    if (!kept) {
+        perception.reset();
+    }
     return Assessed{
         .fit = std::move(fit).value(),
         .molecule = kept ? std::optional{std::move(molecule).value()} : std::nullopt,
+        .perception = std::move(perception),
     };
 }
 
@@ -301,9 +311,10 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
             return std::move(assessed).error();
         }
         const auto& molecule = assessed.value().molecule;
-        if (table != nullptr && molecule.has_value()) {
-            auto scored = predict::score_carbons(*molecule, assessed.value().fit.most_classes,
-                                                 peaks.value(), *table);
+        const auto& perception = assessed.value().perception;
+        if (table != nullptr && molecule.has_value() && perception.has_value()) {
+            auto scored = predict::score_carbons(
+                *molecule, *perception, assessed.value().fit.most_classes, peaks.value(), *table);
             if (!scored.ok()) {
                 return std::move(scored).error();
             }

@@ -307,6 +307,18 @@ TEST(ShiftTable, FindsEveryCodeHoweverTheCodesAreSpread) {
     EXPECT_FALSE(table_with_codes({}).find(0, 7).has_value());
 }
 
+// With the molecule's chem::Perception already worked out (shared with the carbon fit),
+// the predictions are the same as without it.
+TEST(PredictCarbonShifts, ASharedPerceptionGivesTheSamePredictions) {
+    const auto table = toluene_table();
+    for (const auto* name : {"Toluene", "Benzene", "P-Xylene", "Acetophenone", "Linalool"}) {
+        const auto m = named(name);
+        const arise::chem::Perception perception{m};
+        EXPECT_EQ(predict_carbon_shifts(m, perception, table), predict_carbon_shifts(m, table))
+            << name;
+    }
+}
+
 TEST(ShiftTable, FilledFromAddsOnlyTheCodesTheTableLacks) {
     // Toluene at 25 ppm fills first; benzene at 10 ppm only fills the gaps. Benzene's ring
     // carbon looks like toluene's at radius 0 (kept at 25), but at radius 4 every toluene ring

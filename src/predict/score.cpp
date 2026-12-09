@@ -173,10 +173,13 @@ core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
     if (const auto problem = check(peaks, options)) {
         return *problem;
     }
-    return score_carbons(molecule, chem::nmr_equivalence(molecule).most, peaks, table, options);
+    const chem::Perception perception{molecule};
+    return score_carbons(molecule, perception, chem::nmr_equivalence(molecule, perception).most,
+                         peaks, table, options);
 }
 
 core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
+                                        const chem::Perception& perception,
                                         std::span<const std::size_t> most_classes,
                                         std::span<const nmr1d::CarbonAssignment> peaks,
                                         const ShiftTable& table, const ScoreOptions& options) {
@@ -189,8 +192,9 @@ core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
             .message = "score_carbons: the equivalence classes need one class per atom",
         };
     }
-    auto groups = carbon_groups(molecule, most_classes,
-                                predict_carbon_shifts(molecule, table, options.predict));
+    auto groups =
+        carbon_groups(molecule, most_classes,
+                      predict_carbon_shifts(molecule, perception, table, options.predict));
     const std::size_t p = peaks.size();
     const std::size_t g = groups.size();
     CarbonScore result;

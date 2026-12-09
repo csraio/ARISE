@@ -1,6 +1,7 @@
 #pragma once
 
 #include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
 #include "arise/core/result.hpp"
 #include "arise/filter/groups.hpp"
 #include "arise/filter/hybridization.hpp"
@@ -63,6 +64,16 @@ struct CarbonFit {
 [[nodiscard]] core::Result<CarbonFit> check_carbon_fit(
     const chem::Molecule& molecule, std::span<const nmr1d::CarbonAssignment> peaks,
     const ConfirmedCarbonCounts& confirmed, SuggestOptions options = {});
+
+/// The two checks above with the candidate's chem::Perception already done (shared with
+/// scoring by predicted shifts, predict::score_carbons); the same results and errors.
+[[nodiscard]] core::Result<CarbonFit> check_carbon_fit(
+    const chem::Molecule& molecule, const chem::Perception& perception,
+    std::span<const nmr1d::CarbonAssignment> peaks, SuggestOptions options = {});
+[[nodiscard]] core::Result<CarbonFit> check_carbon_fit(
+    const chem::Molecule& molecule, const chem::Perception& perception,
+    std::span<const nmr1d::CarbonAssignment> peaks, const ConfirmedCarbonCounts& confirmed,
+    SuggestOptions options = {});
 
 /// Candidate indices in ranking order: Active before BackBurner (and Eliminated last),
 /// then fewer assumed overlaps, then fewer reasons, then input order (stable).

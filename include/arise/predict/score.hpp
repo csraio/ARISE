@@ -6,6 +6,7 @@
 // score only orders candidates; it never eliminates one.
 
 #include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
 #include "arise/core/result.hpp"
 #include "arise/core/units.hpp"
 #include "arise/nmr1d/dept.hpp"
@@ -82,13 +83,14 @@ struct CarbonScore {
     const chem::Molecule& molecule, std::span<const nmr1d::CarbonAssignment> peaks,
     const ShiftTable& table, const ScoreOptions& options = {});
 
-/// score_carbons with the candidate's chem::nmr_equivalence().most classes already known
-/// (filter::CarbonFit::most_classes), so they are not computed again; the same result as
-/// the overload above. InvalidArgument also when `most_classes` does not have one class per
-/// atom.
+/// score_carbons with what the carbon fit already worked out for the candidate, so it is
+/// not done again: its chem::Perception (shared with filter::check_carbon_fit) and its
+/// chem::nmr_equivalence().most classes (filter::CarbonFit::most_classes). The same result
+/// as the overload above. InvalidArgument also when `most_classes` does not have one class
+/// per atom.
 [[nodiscard]] core::Result<CarbonScore> score_carbons(
-    const chem::Molecule& molecule, std::span<const std::size_t> most_classes,
-    std::span<const nmr1d::CarbonAssignment> peaks, const ShiftTable& table,
-    const ScoreOptions& options = {});
+    const chem::Molecule& molecule, const chem::Perception& perception,
+    std::span<const std::size_t> most_classes, std::span<const nmr1d::CarbonAssignment> peaks,
+    const ShiftTable& table, const ScoreOptions& options = {});
 
 }  // namespace arise::predict

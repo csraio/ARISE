@@ -5,6 +5,7 @@
 // No chemistry is written in: every number comes from the training spectra.
 
 #include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
 #include "arise/core/result.hpp"
 #include "arise/core/units.hpp"
 
@@ -118,6 +119,13 @@ struct PredictOptions {
 /// widest surrounding first (chem::sphere_codes), then narrower ones, until the table holds
 /// it with enough molecules.
 [[nodiscard]] std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
+                                                                 const ShiftTable& table,
+                                                                 PredictOptions options = {});
+
+/// predict_carbon_shifts with the molecule's chem::Perception already done; the same
+/// predictions.
+[[nodiscard]] std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
+                                                                 const chem::Perception& perception,
                                                                  const ShiftTable& table,
                                                                  PredictOptions options = {});
 

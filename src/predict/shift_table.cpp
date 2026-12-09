@@ -332,8 +332,15 @@ std::optional<CodeStats> ShiftTable::find(int radius, std::uint64_t code) const 
 std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
                                                    const ShiftTable& table,
                                                    PredictOptions options) {
+    return predict_carbon_shifts(molecule, chem::Perception{molecule}, table, options);
+}
+
+std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
+                                                   const chem::Perception& perception,
+                                                   const ShiftTable& table,
+                                                   PredictOptions options) {
     const int top = std::clamp(options.max_radius, 0, table.max_radius());
-    const auto codes = chem::sphere_codes(molecule, top);
+    const auto codes = chem::sphere_codes(molecule, perception, top);
     std::vector<ShiftPrediction> predictions(molecule.atoms().size());
     for (std::size_t atom = 0; atom < predictions.size(); ++atom) {
         if (molecule.atoms()[atom].element != chem::Element::C) {

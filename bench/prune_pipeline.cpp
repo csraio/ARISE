@@ -251,9 +251,19 @@ Parsed parse(const io::PubChemImport& imported) {
 
 core::Result<std::vector<filter::CarbonFit>> prune(std::span<const chem::Molecule> molecules,
                                                    const Evidence& evidence) {
+    std::vector<std::optional<chem::Perception>> perceptions;
+    return prune(molecules, evidence, perceptions);
+}
+
+core::Result<std::vector<filter::CarbonFit>> prune(
+    std::span<const chem::Molecule> molecules, const Evidence& evidence,
+    std::vector<std::optional<chem::Perception>>& perceptions) {
     std::vector<filter::CarbonFit> fits;
     fits.reserve(molecules.size());
-    for (const auto& molecule : molecules) {
+    perceptions.clear();
+    perceptions.resize(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        const auto& molecule = molecules[i];
         auto groups = filter::check_confirmed_groups(molecule, evidence.groups);
         if (!groups) {
             return groups.error();
@@ -270,9 +280,10 @@ core::Result<std::vector<filter::CarbonFit>> prune(std::span<const chem::Molecul
             fits.push_back(std::move(eliminated));
             continue;
         }
-        auto fit = evidence.counts
-                       ? filter::check_carbon_fit(molecule, evidence.peaks, *evidence.counts)
-                       : filter::check_carbon_fit(molecule, evidence.peaks);
+        const auto& perception = perceptions[i].emplace(molecule);
+        auto fit = evidence.counts ? filter::check_carbon_fit(molecule, perception, evidence.peaks,
+                                                              *evidence.counts)
+                                   : filter::check_carbon_fit(molecule, perception, evidence.peaks);
         if (!fit) {
             return fit.error();
         }
@@ -309,11 +320,12 @@ predict::ShiftTable benchmark_table(std::string_view extract_text) {
 
 core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
     std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
     std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table) {
-    if (fits.size() != molecules.size()) {
+    if (fits.size() != molecules.size() || perceptions.size() != molecules.size()) {
         return core::Error{
             .code = core::ErrorCode::InvalidArgument,
-            .message = "the scoring stage needs one fit per molecule",
+            .message = "the scoring stage needs one fit and one perception per molecule",
         };
     }
     std::vector<std::optional<predict::CarbonScore>> scores(molecules.size());
@@ -321,7 +333,11 @@ core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
         if (fits[i].verdict.tier == filter::Tier::Eliminated) {
             continue;
         }
-        auto scored = predict::score_carbons(molecules[i], fits[i].most_classes, peaks, table);
+        const auto& kept = perceptions[i];
+        auto scored =
+            kept ? predict::score_carbons(molecules[i], *kept, fits[i].most_classes, peaks, table)
+                 : predict::score_carbons(molecules[i], chem::Perception{molecules[i]},
+                                          fits[i].most_classes, peaks, table);
         if (!scored) {
             return std::move(scored).error();
         }

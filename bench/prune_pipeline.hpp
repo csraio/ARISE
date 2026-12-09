@@ -1,6 +1,7 @@
 #pragma once
 
 #include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
 #include "arise/core/result.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/exchangeable.hpp"
@@ -82,6 +83,13 @@ struct Parsed {
 [[nodiscard]] core::Result<std::vector<filter::CarbonFit>> prune(
     std::span<const chem::Molecule> molecules, const Evidence& evidence);
 
+/// prune, also leaving in `perceptions` each candidate's chem::Perception, which the carbon
+/// fit worked out and scoring reuses (as pipeline::rank does); none for a candidate the hard
+/// checks eliminate.
+[[nodiscard]] core::Result<std::vector<filter::CarbonFit>> prune(
+    std::span<const chem::Molecule> molecules, const Evidence& evidence,
+    std::vector<std::optional<chem::Perception>>& perceptions);
+
 /// Stage 4: filter::order_by_fit.
 [[nodiscard]] std::vector<std::size_t> rank(std::span<const filter::CarbonFit> fits);
 
@@ -92,10 +100,13 @@ struct Parsed {
 [[nodiscard]] predict::ShiftTable benchmark_table(std::string_view extract_text);
 
 /// Stage 5 (the engine-2 plan, P2): predict::score_carbons with default options on every
-/// candidate the hard checks and the carbon fit did not eliminate; none for an eliminated
-/// one. InvalidArgument when `fits` does not hold one fit per molecule.
+/// candidate the hard checks and the carbon fit did not eliminate, reusing the fit's
+/// classes and the perception pruning kept (worked out afresh where none was kept); none
+/// for an eliminated one. InvalidArgument when `fits` or `perceptions` does not hold one
+/// entry per molecule.
 [[nodiscard]] core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
     std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
     std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table);
 
 /// Timing statistics of repeated runs, in milliseconds.

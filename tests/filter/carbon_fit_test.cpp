@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -77,6 +78,67 @@ TEST(CarbonFit, ReportsTheCandidatesMostEquivalenceClasses) {
         ASSERT_TRUE(counted) << name;
         EXPECT_EQ(counted.value().most_classes, expected) << name;
     }
+}
+
+// check_carbon_fit gives `m` the same fit with and without its perception, plain and with
+// confirmed counts.
+void expect_same_fit_with_perception(const arise::chem::Molecule& m,
+                                     const std::vector<CarbonAssignment>& peaks,
+                                     std::string_view name) {
+    const arise::filter::ConfirmedCarbonCounts counts{
+        .sp = std::nullopt,
+        .sp2 = 1,
+        .sp3 = 3,
+        .c = std::nullopt,
+        .ch = std::nullopt,
+        .ch2 = std::nullopt,
+        .ch3 = 2,
+    };
+    const arise::chem::Perception perception{m};
+    const auto plain = check_carbon_fit(m, peaks);
+    const auto shared = check_carbon_fit(m, perception, peaks);
+    ASSERT_TRUE(plain && shared) << name;
+    EXPECT_EQ(shared.value(), plain.value()) << name;
+    const auto counted = check_carbon_fit(m, peaks, counts);
+    const auto counted_shared = check_carbon_fit(m, perception, peaks, counts);
+    ASSERT_TRUE(counted && counted_shared) << name;
+    EXPECT_EQ(counted_shared.value(), counted.value()) << name;
+}
+
+// With the candidate's chem::Perception already worked out (shared with 13C scoring), the
+// fit is the same as without it, for both overloads; one made from a molecule of another
+// size is worked out afresh.
+TEST(CarbonFit, ASharedPerceptionGivesTheSameFit) {
+    const auto peaks = ethyl_acetate_peaks();
+    for (const auto* name : {"Ethyl Acetate", "Toluene", "Linalool", "N-Acetylpyrrole"}) {
+        expect_same_fit_with_perception(molecule(compound_smiles(name)), peaks, name);
+    }
+    const auto toluene = molecule(compound_smiles("Toluene"));
+    const arise::chem::Perception of_acetate{molecule(ethyl_acetate())};
+    const auto afresh = check_carbon_fit(toluene, of_acetate, peaks);
+    const auto plain = check_carbon_fit(toluene, peaks);
+    ASSERT_TRUE(afresh && plain);
+    EXPECT_EQ(afresh.value(), plain.value());
+}
+
+TEST(CarbonFit, ASharedPerceptionKeepsTheErrors) {
+    const auto m = molecule(ethyl_acetate());
+    const arise::chem::Perception perception{m};
+    const auto empty = check_carbon_fit(m, perception, {});
+    ASSERT_FALSE(empty);
+    EXPECT_EQ(empty.error().code, arise::core::ErrorCode::InvalidArgument);
+    const auto negative = check_carbon_fit(m, perception, ethyl_acetate_peaks(),
+                                           arise::filter::ConfirmedCarbonCounts{
+                                               .sp = std::nullopt,
+                                               .sp2 = std::nullopt,
+                                               .sp3 = -1,
+                                               .c = std::nullopt,
+                                               .ch = std::nullopt,
+                                               .ch2 = std::nullopt,
+                                               .ch3 = std::nullopt,
+                                           });
+    ASSERT_FALSE(negative);
+    EXPECT_EQ(negative.error().code, arise::core::ErrorCode::InvalidArgument);
 }
 
 TEST(CarbonFit, AnExactFitIsActiveWithNoOverlaps) {

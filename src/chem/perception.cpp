@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <utility>
@@ -1837,10 +1838,50 @@ std::vector<std::size_t> symmetry_classes(const Molecule& molecule) {
                                    initial_labels(molecule, delocalized), work));
 }
 
+struct Perception::Parts {
+    std::size_t atoms = 0;
+    std::size_t bonds = 0;
+    Aromaticity aromaticity;
+    std::set<std::size_t> delocalized;
+    Neighbourhood links;
+
+    static Parts of(const Molecule& molecule) {
+        Parts parts;
+        parts.atoms = molecule.atoms().size();
+        parts.bonds = molecule.bonds().size();
+        parts.aromaticity = perceive_aromaticity(molecule);
+        parts.delocalized = delocalized_bonds(molecule);
+        parts.links = neighbourhood(molecule, parts.aromaticity, parts.delocalized);
+        return parts;
+    }
+};
+
+Perception::Perception(const Molecule& molecule)
+    : parts_(std::make_unique<const Parts>(Parts::of(molecule))) {}
+Perception::Perception(Perception&&) noexcept = default;
+Perception& Perception::operator=(Perception&&) noexcept = default;
+Perception::~Perception() = default;
+
+const Perception::Parts& Perception::for_molecule(const Molecule& molecule,
+                                                  std::unique_ptr<const Parts>& fresh) const {
+    if (parts_ != nullptr && parts_->atoms == molecule.atoms().size() &&
+        parts_->bonds == molecule.bonds().size()) {
+        return *parts_;
+    }
+    fresh = std::make_unique<const Parts>(Parts::of(molecule));
+    return *fresh;
+}
+
 NmrEquivalence nmr_equivalence(const Molecule& molecule) {
-    const auto aromaticity = perceive_aromaticity(molecule);
-    const auto delocalized = delocalized_bonds(molecule);
-    const auto links = neighbourhood(molecule, aromaticity, delocalized);
+    return nmr_equivalence(molecule, Perception{molecule});
+}
+
+NmrEquivalence nmr_equivalence(const Molecule& molecule, const Perception& perception) {
+    std::unique_ptr<const Perception::Parts> fresh;
+    const auto& parts = perception.for_molecule(molecule, fresh);
+    const auto& aromaticity = parts.aromaticity;
+    const auto& delocalized = parts.delocalized;
+    const auto& links = parts.links;
     const auto& in_ring = aromaticity.ring_bonds;
     RefineWork work;
     const auto topological = refine(links, initial_labels(molecule, delocalized), work);
@@ -1898,14 +1939,23 @@ void SphereCodes::set(std::size_t atom, int radius, std::uint64_t code) noexcept
 }
 
 SphereCodes sphere_codes(const Molecule& molecule, int max_radius) {
+    if (molecule.atoms().empty()) {
+        return {0, max_radius};
+    }
+    return sphere_codes(molecule, Perception{molecule}, max_radius);
+}
+
+SphereCodes sphere_codes(const Molecule& molecule, const Perception& perception, int max_radius) {
     const std::size_t n = molecule.atoms().size();
     SphereCodes codes(n, max_radius);
     if (n == 0) {
         return codes;
     }
-    const auto aromaticity = perceive_aromaticity(molecule);
-    const auto delocalized = delocalized_bonds(molecule);
-    const auto links = neighbourhood(molecule, aromaticity, delocalized);
+    std::unique_ptr<const Perception::Parts> fresh;
+    const auto& parts = perception.for_molecule(molecule, fresh);
+    const auto& aromaticity = parts.aromaticity;
+    const auto& delocalized = parts.delocalized;
+    const auto& links = parts.links;
     const auto charges = charge_invariants(molecule, delocalized);
     const auto rings = smallest_rings(molecule, aromaticity.ring_bonds);
     for (std::size_t i = 0; i < n; ++i) {

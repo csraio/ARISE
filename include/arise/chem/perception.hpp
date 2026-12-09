@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -105,6 +106,40 @@ struct NmrEquivalence {
 
 [[nodiscard]] NmrEquivalence nmr_equivalence(const Molecule& molecule);
 
+class SphereCodes;
+
+/// The ring, aromaticity and resonance work that nmr_equivalence and sphere_codes both start
+/// from, done once for callers that need both (13C scoring after the carbon fit; ADR 0004's
+/// 0.3 s budget). It belongs to the molecule it was made from: pass that molecule with it.
+/// One made from a molecule with another number of atoms or bonds is ignored and the work
+/// is done afresh, so the results never depend on whether a Perception was shared.
+class Perception {
+public:
+    explicit Perception(const Molecule& molecule);
+    Perception(Perception&&) noexcept;
+    Perception& operator=(Perception&&) noexcept;
+    Perception(const Perception&) = delete;
+    Perception& operator=(const Perception&) = delete;
+    ~Perception();
+
+private:
+    struct Parts;  // defined in perception.cpp
+    friend NmrEquivalence nmr_equivalence(const Molecule& molecule, const Perception& perception);
+    friend SphereCodes sphere_codes(const Molecule& molecule, const Perception& perception,
+                                    int max_radius);
+
+    // The parts for `molecule`: these, or freshly worked out ones (kept in `fresh`) when this
+    // perception was made from a molecule of another size.
+    [[nodiscard]] const Parts& for_molecule(const Molecule& molecule,
+                                            std::unique_ptr<const Parts>& fresh) const;
+
+    std::unique_ptr<const Parts> parts_;  // null only after a move
+};
+
+/// nmr_equivalence with the molecule's perception already done.
+[[nodiscard]] NmrEquivalence nmr_equivalence(const Molecule& molecule,
+                                             const Perception& perception);
+
 /// Number of distinct classes among the carbon atoms of `classes` (one entry per atom).
 [[nodiscard]] int carbon_environments(const Molecule& molecule,
                                       const std::vector<std::size_t>& classes);
@@ -143,6 +178,10 @@ private:
 /// The sphere codes of every atom of `molecule`, radius 0 to `max_radius` (a negative
 /// radius counts as 0).
 [[nodiscard]] SphereCodes sphere_codes(const Molecule& molecule, int max_radius);
+
+/// sphere_codes with the molecule's perception already done.
+[[nodiscard]] SphereCodes sphere_codes(const Molecule& molecule, const Perception& perception,
+                                       int max_radius);
 
 /// Functional groups a chemist can confirm or rule out: fine-grained motifs that NMR can
 /// tell apart, as signed off in docs/chem_group_definitions.md (each maps to a ChEBI

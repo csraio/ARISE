@@ -83,7 +83,8 @@ std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evi
     }
     for (std::size_t s = 0; s < kScenarios.size(); ++s) {
         start = Clock::now();
-        const auto fits = arise::bench::prune(parsed.molecules, evidence[s]);
+        std::vector<std::optional<arise::chem::Perception>> perceptions;
+        const auto fits = arise::bench::prune(parsed.molecules, evidence[s], perceptions);
         const double prune_ms = since(start);
         if (!fits) {
             return fits.error().message;
@@ -95,8 +96,8 @@ std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evi
             return "the ranking lost candidates";
         }
         start = Clock::now();
-        const auto scores =
-            arise::bench::score(parsed.molecules, fits.value(), evidence[s].peaks, table);
+        const auto scores = arise::bench::score(parsed.molecules, fits.value(), perceptions,
+                                                evidence[s].peaks, table);
         const double score_ms = since(start);
         if (!scores) {
             return scores.error().message;
