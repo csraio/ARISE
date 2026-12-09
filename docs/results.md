@@ -205,6 +205,45 @@ Source: PR #53.
 - **Checks:** no labelled molecule is an nmrshiftdb2 record, by ARISE's own whole-structure
   fingerprint (`NmrexpLabels.*`, `tests/predict/nmrexp_labels_test.cpp`).
 
+**Scoring speed (2026-12-08):**
+- **The case:** the benchmark case (C15H20O3, 9,989 cleaned candidates), run with
+  `build/release/bench/arise_bench`; add `--table <file>` to score with the shipped table.
+  Times are on the chemist's Mac (CI's runners are about 1.6 times faster).
+- **Worst case (nothing confirmed but DEPT, every candidate scored):**
+  - with `ShiftTable::find` by binary search and `nmr_equivalence` recomputed: 529 ms;
+  - with lookups guided by the code's value: 522 ms;
+  - with the carbon fit's equivalence classes reused: **331 ms**, or **353 ms** with the
+    shipped 32 MB table.
+- **Typical case (the true structure's groups confirmed, 461 survivors):** 16 ms (19 ms
+  with the shipped table).
+- **Result:** every score is unchanged.
+
+**Scoring speed, second pass (2026-12-09).** CI measured the worst case above at 219 ms
+native and **393 ms in wasm** (GitHub Actions run 48234934164, `benchmark` job), over the
+0.3 s budget; the `--budget-ms 300` guard checks only the pruning total, so it passed.
+- **Changes, all with unchanged results:**
+  - the ring and aromaticity work is done once per candidate and shared by the carbon fit
+    and the scoring (`chem::Perception`);
+  - `ShiftTable::find` searches one bucket of about 8 codes;
+  - smallest ring sizes take one search per ring bond;
+  - the ring search stops walks that cannot close a ring in time;
+  - fewer memory allocations.
+- **Checks:** a fingerprint of every sphere code (radius 0 to 6) of all 9,989 candidates,
+  recorded before the change (`BenchmarkReference.SphereCodesOfEveryCandidateMatchTheRecordedFingerprint`),
+  plus the equivalence snapshot and the score tests.
+- **Worst case, the chemist's Mac:** native 331 → **178 ms** (186 ms with the shipped table);
+  wasm under Node **190 ms** (it was about 1.4 times native before the sharing). The
+  benchmark's pruning stage now keeps every kept candidate's perception for the scoring
+  stage, which adds about 15 ms to its native pruning total; the pipeline keeps one at a
+  time.
+- **CI (GitHub Actions run 48241402457, `benchmark` job, medians of 5 runs):** worst case
+  native 219 → **132 ms**, wasm 393 → **163 ms** (no-DEPT case 134 ms native, 177 ms wasm),
+  inside the 0.3 s budget. Pruning totals stay inside the 300 ms guard (157 ms native,
+  197 ms wasm).
+- **Guard (the chemist's decision, 2026-12-09):** CI's `benchmark (300 ms guard)` job now
+  also runs `--score-budget-ms 300`, so it fails when the slowest scenario's median scoring
+  time is over 0.3 s, natively or in wasm.
+
 **Decision (the chemist, 2026-12-08).** P3 ships: the shipped 13C table is nmrshiftdb2
 with its gaps filled from NMRexp. P3b, a small neural network trained by ARISE, is shelved
 (ADR 0004, Amendments); P4 is next.

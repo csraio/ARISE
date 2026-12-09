@@ -13,6 +13,8 @@
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/score.hpp"
+#include "arise/predict/shift_table.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -99,6 +101,9 @@ struct RankedCandidate {
     int environments_fewest = 0;
     int environments_most = 0;
     std::vector<std::string> notes;
+    /// How well the candidate's predicted 13C shifts explain the peaks (predict::score_carbons;
+    /// ADR 0004), when ranked with a shift table; none for an eliminated candidate.
+    std::optional<predict::CarbonScore> prediction;
 
     friend bool operator==(const RankedCandidate&, const RankedCandidate&) = default;
 };
@@ -126,5 +131,15 @@ struct Ranking {
                                          const SpectraText& spectra,
                                          const filter::ConfirmedGroups& confirmed,
                                          filter::SuggestOptions options);
+
+/// rank, then every candidate not eliminated is scored by its predicted 13C shifts
+/// (predict::score_carbons with `table`; ADR 0004), and candidates are ordered by tier, then
+/// score (lower is better), then their cleaned order. Prediction only reorders: tiers and
+/// reasons are rank's. The same errors as rank.
+[[nodiscard]] core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
+                                         const SpectraText& spectra,
+                                         const filter::ConfirmedGroups& confirmed,
+                                         filter::SuggestOptions options,
+                                         const predict::ShiftTable& table);
 
 }  // namespace arise::pipeline

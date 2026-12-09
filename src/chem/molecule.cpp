@@ -644,24 +644,6 @@ std::string_view symbol(Element element) noexcept {
     return info(element).symbol;
 }
 
-std::span<const std::size_t> Molecule::bonds_of(std::size_t atom) const noexcept {
-    return std::span<const std::size_t>{adjacency_}.subspan(offsets_[atom],
-                                                            offsets_[atom + 1] - offsets_[atom]);
-}
-
-std::size_t Molecule::neighbor(std::size_t bond, std::size_t atom) const noexcept {
-    const auto& b = bonds_[bond];
-    return b.first == atom ? b.second : b.first;
-}
-
-int Molecule::hydrogen_count(std::size_t atom) const noexcept {
-    int count = atoms_[atom].hydrogens;
-    for (const auto bond : bonds_of(atom)) {
-        count += atoms_[neighbor(bond, atom)].element == Element::H ? 1 : 0;
-    }
-    return count;
-}
-
 int Molecule::valence(std::size_t atom) const noexcept {
     int total = atoms_[atom].hydrogens;
     for (const auto bond : bonds_of(atom)) {

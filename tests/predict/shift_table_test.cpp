@@ -223,6 +223,102 @@ TEST(ShiftTable, ReadRejectsCodesOutOfOrderAndEntriesSeenByNoMolecule) {
     EXPECT_FALSE(ShiftTable::read(table(1, 2, 0)));  // no molecule
 }
 
+// A one-radius table holding `codes` (strictly ascending), each with median = its index
+// in 0.001 ppm, written in the documented layout and read back.
+ShiftTable table_with_codes(const std::vector<std::uint64_t>& codes) {
+    std::vector<std::byte> bytes;
+    const auto u32 = [&](std::uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i) {
+            bytes.push_back(static_cast<std::byte>((v >> (8U * i)) & 0xFFU));
+        }
+    };
+    for (const char c : std::string_view{"ARST"}) {
+        bytes.push_back(static_cast<std::byte>(c));
+    }
+    u32(1);  // version
+    u32(0);  // max radius
+    u32(static_cast<std::uint32_t>(codes.size()));
+    for (std::size_t i = 0; i < codes.size(); ++i) {
+        u32(static_cast<std::uint32_t>(codes[i] & 0xFFFFFFFFU));
+        u32(static_cast<std::uint32_t>(codes[i] >> 32U));
+        u32(static_cast<std::uint32_t>(i));  // median
+        u32(0);                              // spread
+        u32(1);                              // molecules
+    }
+    auto read = ShiftTable::read(bytes);
+    EXPECT_TRUE(read) << (read ? "" : read.error().message);
+    return read ? std::move(read).value() : ShiftTable{};
+}
+
+// find(probe) agrees with a scan of `codes`: the median of a found code is its index.
+void expect_probe(const ShiftTable& table, const std::vector<std::uint64_t>& codes,
+                  std::uint64_t probe) {
+    const auto at = std::find(codes.begin(), codes.end(), probe);
+    const auto found = table.find(0, probe);
+    if (at == codes.end()) {
+        EXPECT_FALSE(found.has_value()) << probe;
+        return;
+    }
+    const auto index = static_cast<double>(at - codes.begin());
+    EXPECT_EQ(found.value_or(arise::predict::CodeStats{}).median, Ppm{index / 1000.0}) << probe;
+    EXPECT_TRUE(found.has_value()) << probe;
+}
+
+// find() agrees with a scan of `codes` for every code and for each one's neighbours.
+void expect_find_matches_a_scan(const std::vector<std::uint64_t>& codes) {
+    const auto table = table_with_codes(codes);
+    for (const auto code : codes) {
+        for (const auto probe : {code - 1, code, code + 1}) {  // wraps at the ends on purpose
+            expect_probe(table, codes, probe);
+        }
+    }
+}
+
+// Lookups search only the codes sharing a code's top bits (codes are hashes, spread evenly,
+// so each such bucket is small); they must stay exact however the codes are spread, also
+// when one bucket holds nearly every code.
+TEST(ShiftTable, FindsEveryCodeHoweverTheCodesAreSpread) {
+    constexpr std::uint64_t kTop = ~std::uint64_t{0};
+    std::vector<std::uint64_t> even;
+    even.reserve(5000);
+    for (std::uint64_t i = 0; i < 5000; ++i) {
+        even.push_back(i * (kTop / 5000));
+    }
+    expect_find_matches_a_scan(even);
+    // A dense cluster at the bottom and a few far codes: the worst case for a guess.
+    std::vector<std::uint64_t> clustered;
+    clustered.reserve(3003);
+    for (std::uint64_t i = 0; i < 3000; ++i) {
+        clustered.push_back(i);
+    }
+    clustered.push_back(kTop / 2);
+    clustered.push_back(kTop - 1);
+    clustered.push_back(kTop);
+    expect_find_matches_a_scan(clustered);
+    std::vector<std::uint64_t> top_cluster;
+    top_cluster.push_back(5);
+    for (std::uint64_t i = 3000; i > 0; --i) {
+        top_cluster.push_back(kTop - i + 1);
+    }
+    expect_find_matches_a_scan(top_cluster);
+    expect_find_matches_a_scan({kTop});
+    expect_find_matches_a_scan({0});
+    expect_find_matches_a_scan({0, kTop});
+    EXPECT_FALSE(table_with_codes({}).find(0, 7).has_value());
+}
+
+// With the molecule's chem::Perception already worked out (shared with the carbon fit),
+// the predictions are the same as without it.
+TEST(PredictCarbonShifts, ASharedPerceptionGivesTheSamePredictions) {
+    const auto table = toluene_table();
+    for (const auto* name : {"Toluene", "Benzene", "P-Xylene", "Acetophenone", "Linalool"}) {
+        const auto m = named(name);
+        const arise::chem::Perception perception{m};
+        EXPECT_EQ(predict_carbon_shifts(m, perception, table), predict_carbon_shifts(m, table))
+            << name;
+    }
+}
+
 TEST(ShiftTable, FilledFromAddsOnlyTheCodesTheTableLacks) {
     // Toluene at 25 ppm fills first; benzene at 10 ppm only fills the gaps. Benzene's ring
     // carbon looks like toluene's at radius 0 (kept at 25), but at radius 4 every toluene ring

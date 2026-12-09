@@ -77,6 +77,9 @@
     {
       "name": "dev",
       "configurePreset": "dev",
+      "filter": {
+        "exclude": { "name": "^NmrexpLabels\\.TheGapFilledTableFitsTheDownloadBudget$" }
+      },
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error" }
     },

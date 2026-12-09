@@ -1,8 +1,11 @@
 // Development-only: times ARISE's cleaning and pruning of the benchmark case (plan 3d;
-// ADR 0002 target: 10,000 PubChem rows in under 100 ms, native and wasm). The data are
-// compiled in, so the same program runs natively and under Node.
-//   usage: arise_bench [--runs N] [--budget-ms X]
-// With --budget-ms, exits 1 when the slowest scenario's median total exceeds X; 2 on errors.
+// ADR 0002 target: 10,000 PubChem rows in under 100 ms, native and wasm), and the scoring of
+// every surviving candidate by predicted 13C shifts (ADR 0004 budget: 0.3 s), reported
+// apart from the pruning total. The data are compiled in, so the same program runs
+// natively and under Node.
+//   usage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y] [--table FILE]
+// Exits 1 when the slowest scenario's median pruning total exceeds X (--budget-ms) or its
+// median scoring time exceeds Y (--score-budget-ms); 2 on errors.
 #include "prune_pipeline.hpp"
 #include "reference_fixtures.hpp"
 
@@ -11,8 +14,10 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -38,6 +43,8 @@ struct Samples {
     std::array<std::vector<double>, kScenarios.size()> prune;
     std::array<std::vector<double>, kScenarios.size()> rank;
     std::array<std::vector<double>, kScenarios.size()> total;
+    std::array<std::vector<double>, kScenarios.size()> score;
+    std::array<std::size_t, kScenarios.size()> scored{};
     std::size_t rows = 0;
     std::size_t candidates = 0;
 };
@@ -57,7 +64,8 @@ arise::core::Result<AllEvidence> all_evidence(const arise::bench::BenchmarkCase&
 }
 
 // One run of every stage; samples are kept unless `warm_up`.
-std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evidence, bool warm_up,
+std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evidence,
+                                    const arise::predict::ShiftTable& table, bool warm_up,
                                     Samples& samples) {
     auto start = Clock::now();
     const auto imported = arise::bench::clean(csv);
@@ -76,7 +84,8 @@ std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evi
     }
     for (std::size_t s = 0; s < kScenarios.size(); ++s) {
         start = Clock::now();
-        const auto fits = arise::bench::prune(parsed.molecules, evidence[s]);
+        std::vector<std::optional<arise::chem::Perception>> perceptions;
+        const auto fits = arise::bench::prune(parsed.molecules, evidence[s], perceptions);
         const double prune_ms = since(start);
         if (!fits) {
             return fits.error().message;
@@ -87,10 +96,21 @@ std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evi
         if (order.size() != samples.candidates) {
             return "the ranking lost candidates";
         }
+        start = Clock::now();
+        const auto scores = arise::bench::score(parsed.molecules, fits.value(), perceptions,
+                                                evidence[s].peaks, table);
+        const double score_ms = since(start);
+        if (!scores) {
+            return scores.error().message;
+        }
+        samples.scored[s] = static_cast<std::size_t>(
+            std::count_if(scores.value().begin(), scores.value().end(),
+                          [](const auto& one) { return one.has_value(); }));
         if (!warm_up) {
             samples.prune[s].push_back(prune_ms);
             samples.rank[s].push_back(rank_ms);
             samples.total[s].push_back(clean_ms + parse_ms + prune_ms + rank_ms);
+            samples.score[s].push_back(score_ms);
         }
     }
     return std::nullopt;
@@ -121,6 +141,56 @@ void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, 
         print_row("rank " + name, samples.rank[s]);
         print_row("TOTAL " + name, samples.total[s]);
     }
+    std::cout << "  scoring by predicted 13C (apart from the total; candidates scored):\n";
+    for (std::size_t s = 0; s < kScenarios.size(); ++s) {
+        print_row("score " + std::string{arise::bench::to_string(kScenarios[s])} + " (" +
+                      std::to_string(samples.scored[s]) + ")",
+                  samples.score[s]);
+    }
+}
+
+// The largest median over the scenarios' samples.
+arise::core::Result<double> slowest_median(std::span<const std::vector<double>> per_scenario) {
+    double slowest = 0;
+    for (const auto& times : per_scenario) {
+        const auto summary = arise::bench::summarize(times);
+        if (!summary) {
+            return summary.error();
+        }
+        slowest = std::max(slowest, summary.value().median);
+    }
+    return slowest;
+}
+
+// Prints how `slowest_ms` compares with `budget_ms`, if there is one; the exit code it earns.
+int report_budget(std::string_view what, double slowest_ms, std::optional<double> budget_ms) {
+    const auto code = arise::bench::exit_code(slowest_ms, budget_ms);
+    if (budget_ms) {
+        std::cout << "budget " << *budget_ms << " ms for the slowest median " << what << " ("
+                  << slowest_ms << " ms): " << (code == 0 ? "within" : "OVER") << "\n";
+    }
+    return code;
+}
+
+// The table to score with: read from `path`, or built from the compiled-in extract.
+arise::core::Result<arise::predict::ShiftTable> scoring_table(
+    const std::optional<std::string>& path) {
+    if (!path) {
+        return arise::bench::benchmark_table(
+            arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks));
+    }
+    std::ifstream in(*path, std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (text.empty()) {
+        return arise::core::Error{
+            .code = arise::core::ErrorCode::InvalidArgument,
+            .message = "cannot read the table " + *path,
+        };
+    }
+    std::vector<std::byte> bytes(text.size());
+    std::transform(text.begin(), text.end(), bytes.begin(),
+                   [](char c) { return static_cast<std::byte>(c); });
+    return arise::predict::ShiftTable::read(bytes);
 }
 
 int run(std::span<char*> raw) {
@@ -130,7 +200,9 @@ int run(std::span<char*> raw) {
     }
     const auto options = arise::bench::parse_options(args);
     if (!options) {
-        std::cerr << options.error().message << "\nusage: arise_bench [--runs N] [--budget-ms X]\n";
+        std::cerr << options.error().message
+                  << "\nusage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y] "
+                     "[--table FILE]\n";
         return kErrorExit;
     }
     const auto spectrum = arise::test::join_chunks(arise::test::kBenchmarkSpectrumChunks);
@@ -142,29 +214,32 @@ int run(std::span<char*> raw) {
         std::cerr << evidence.error().message << "\n";
         return kErrorExit;
     }
+    // The scoring table, built once from the compiled-in extract or read from --table
+    // (setup, not timed).
+    const auto table = scoring_table(options.value().table_path);
+    if (!table) {
+        std::cerr << table.error().message << "\n";
+        return kErrorExit;
+    }
     Samples samples;
     for (std::size_t r = 0; r <= options.value().runs; ++r) {  // run 0 warms up
-        if (const auto error = run_once(csv, evidence.value(), r == 0, samples)) {
+        if (const auto error = run_once(csv, evidence.value(), table.value(), r == 0, samples)) {
             std::cerr << *error << "\n";
             return kErrorExit;
         }
     }
     print_report(benchmark_case.value(), samples, options.value().runs);
-    double slowest = 0;
-    for (const auto& totals : samples.total) {
-        const auto summary = arise::bench::summarize(totals);
-        if (!summary) {
-            std::cerr << summary.error().message << "\n";
-            return kErrorExit;
-        }
-        slowest = std::max(slowest, summary.value().median);
+    const auto slowest_total = slowest_median(samples.total);
+    const auto slowest_score = slowest_median(samples.score);
+    if (!slowest_total || !slowest_score) {
+        std::cerr << (slowest_total ? slowest_score : slowest_total).error().message << "\n";
+        return kErrorExit;
     }
-    const auto code = arise::bench::exit_code(slowest, options.value().budget_ms);
-    if (options.value().budget_ms) {
-        std::cout << "budget " << *options.value().budget_ms << " ms for the slowest median total ("
-                  << slowest << " ms): " << (code == 0 ? "within" : "OVER") << "\n";
-    }
-    return code;
+    const auto total_code =
+        report_budget("total", slowest_total.value(), options.value().budget_ms);
+    const auto score_code =
+        report_budget("scoring time", slowest_score.value(), options.value().score_budget_ms);
+    return std::max(total_code, score_code);
 }
 
 }  // namespace

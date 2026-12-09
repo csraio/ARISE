@@ -17,6 +17,8 @@
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/score.hpp"
+#include "arise/predict/shift_table.hpp"
 #include "group_shifts.hpp"
 #include "pubchem_fixture.hpp"
 #include "reference_fixtures.hpp"
@@ -489,6 +491,7 @@ arise::pipeline::RankedCandidate expected_candidate(const DirectRanking& direct,
         .environments_fewest = fit.environments_fewest,
         .environments_most = fit.environments_most,
         .notes = fit.notes,
+        .prediction = std::nullopt,
     };
 }
 
@@ -509,12 +512,151 @@ arise::pipeline::RankedCandidate expected_soft(
         .environments_fewest = fit.environments_fewest,
         .environments_most = fit.environments_most,
         .notes = fit.notes,
+        .prediction = std::nullopt,
     };
 }
 
 // A group confirmed from 1H evidence is soft (the chemist's decision, 2026-11-22): a
 // candidate without it is back-burnered and still gets its carbon fit; its tier is the
 // worse of the two, with the group's reason first.
+// ---- rank with predicted 13C shifts (ADR 0004) ---------------------------------------
+
+// A shift table from a few named molecules, each carbon at 10 ppm x (its symmetry class +
+// 1): arbitrary numbers that give the candidates different predictions and scores.
+arise::predict::ShiftTable small_table() {
+    static const std::vector<arise::chem::Molecule> molecules = [] {
+        std::vector<arise::chem::Molecule> read;
+        for (const auto* name : {"Ethyl Acetate", "1,4-Dioxane", "Gamma-Butyrolactone"}) {
+            auto molecule = arise::chem::parse_smiles(compound_smiles(name));
+            EXPECT_TRUE(molecule.ok()) << name;
+            if (molecule.ok()) {
+                read.push_back(std::move(molecule).value());
+            }
+        }
+        return read;
+    }();
+    std::vector<std::vector<std::optional<arise::core::Ppm>>> shifts;
+    shifts.reserve(molecules.size());
+    for (const auto& molecule : molecules) {
+        const auto classes = arise::chem::symmetry_classes(molecule);
+        auto& mine = shifts.emplace_back(molecule.atoms().size());
+        for (std::size_t atom = 0; atom < mine.size(); ++atom) {
+            if (molecule.atoms()[atom].element == arise::chem::Element::C) {
+                mine[atom] = arise::core::Ppm{10.0 * static_cast<double>(classes[atom] + 1)};
+            }
+        }
+    }
+    std::vector<arise::predict::ShiftExample> examples;
+    examples.reserve(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        examples.push_back({.molecule = &molecules[i], .shifts = shifts[i]});
+    }
+    return arise::predict::ShiftTable::build(examples, 4);
+}
+
+// predict::score_carbons on `smiles` directly.
+std::optional<arise::predict::CarbonScore> direct_score(const std::string& smiles,
+                                                        const arise::predict::ShiftTable& table) {
+    const auto molecule = arise::chem::parse_smiles(smiles);
+    const auto peaks = arise::pipeline::read_spectra(some_spectrum());
+    if (!molecule.ok() || !peaks.ok()) {
+        ADD_FAILURE() << smiles;
+        return std::nullopt;
+    }
+    const auto scored = arise::predict::score_carbons(molecule.value(), peaks.value(), table);
+    EXPECT_TRUE(scored.ok()) << smiles;
+    return scored.ok() ? std::optional{scored.value()} : std::nullopt;
+}
+
+// A candidate's prediction: none when eliminated, else score_carbons' own; 1 if scored.
+std::size_t expect_prediction(const arise::pipeline::RankedCandidate& candidate,
+                              const arise::predict::ShiftTable& table) {
+    SCOPED_TRACE("CID " + std::to_string(candidate.cid));
+    if (candidate.verdict.tier == Tier::Eliminated) {
+        EXPECT_FALSE(candidate.prediction.has_value());
+        return 0;
+    }
+    EXPECT_TRUE(candidate.prediction.has_value());
+    EXPECT_EQ(candidate.prediction, direct_score(candidate.smiles, table));
+    return 1;
+}
+
+TEST(PipelineRank, WithATableScoresEveryCandidateNotEliminatedAsScoreCarbonsDoes) {
+    const auto table = small_table();
+    const auto broken = arise::test::syntax_case("aromatic lowercase atom after a Kekule ring");
+    const std::string csv = pubchem_csv(same_formula()) + "999999999,\"" + broken + "\"\n";
+    const ConfirmedGroups ketone{.present = {arise::chem::Group::Ketone}, .absent = {}};
+    const auto ranking =
+        rank(formula_of_same_formula(), csv, some_spectrum(), ketone, kDefaults, table);
+    ASSERT_TRUE(ranking.ok()) << ranking.error().message;
+    std::size_t scored = 0;
+    for (const auto& candidate : ranking.value().candidates) {
+        scored += expect_prediction(candidate, table);
+    }
+    EXPECT_EQ(scored, 1U);  // acetone: the oxide lacks the ketone, the third does not read
+}
+
+// Adjacent candidates `a` then `b` are in order: tier, then score, then cleaned order
+// (`place` of a CID).
+template <typename Place>
+void expect_in_order(const arise::pipeline::RankedCandidate& a,
+                     const arise::pipeline::RankedCandidate& b, const Place& place) {
+    ASSERT_LE(a.verdict.tier, b.verdict.tier) << a.cid << " " << b.cid;
+    if (a.verdict.tier != b.verdict.tier || !a.prediction || !b.prediction) {
+        return;
+    }
+    ASSERT_LE(a.prediction->score, b.prediction->score) << a.cid << " " << b.cid;
+    if (a.prediction->score == b.prediction->score) {
+        EXPECT_LT(place(a.cid), place(b.cid)) << a.cid << " " << b.cid;
+    }
+}
+
+TEST(PipelineRank, WithATableOrdersByTierThenScoreThenCleanedOrder) {
+    // A small real PubChem search with the benchmark's peaks, without DEPT types.
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto table = small_table();
+    const auto ranking = rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults, table);
+    ASSERT_TRUE(ranking.ok()) << ranking.error().message;
+    const auto imported = arise::io::import_pubchem_csv(csv);
+    ASSERT_TRUE(imported.ok());
+    std::vector<std::string> cleaned;  // PubChem names: "CID <number>", in cleaned order
+    for (const auto& candidate : imported.value().candidates) {
+        cleaned.push_back(candidate.name);
+    }
+    const auto place = [&](std::uint64_t cid) {
+        const auto at = std::find(cleaned.begin(), cleaned.end(), "CID " + std::to_string(cid));
+        EXPECT_NE(at, cleaned.end()) << cid;
+        return at - cleaned.begin();
+    };
+    const auto& candidates = ranking.value().candidates;
+    ASSERT_EQ(candidates.size(), cleaned.size());
+    ASSERT_GT(candidates.size(), 10U);
+    for (std::size_t i = 1; i < candidates.size(); ++i) {
+        expect_in_order(candidates[i - 1], candidates[i], place);
+    }
+}
+
+TEST(PipelineRank, WithoutATableNothingIsScoredAndTheOrderIsTheCarbonFits) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto plain = rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults);
+    ASSERT_TRUE(plain.ok()) << plain.error().message;
+    for (const auto& candidate : plain.value().candidates) {
+        EXPECT_FALSE(candidate.prediction.has_value()) << candidate.cid;
+    }
+    // The scored ranking holds the same candidates with the same verdicts.
+    const auto scored = rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults, small_table());
+    ASSERT_TRUE(scored.ok());
+    const auto by_cid = [](std::vector<arise::pipeline::RankedCandidate> list) {
+        for (auto& c : list) {
+            c.prediction.reset();
+        }
+        std::sort(list.begin(), list.end(),
+                  [](const auto& x, const auto& y) { return x.cid < y.cid; });
+        return list;
+    };
+    EXPECT_EQ(by_cid(scored.value().candidates), by_cid(plain.value().candidates));
+}
+
 TEST(PipelineRank, ALikelyGroupBackBurnersAndKeepsTheCarbonFit) {
     ASSERT_EQ(compound_formula("Methyl formate"), compound_formula("Acetic Acid"));
     const ConfirmedGroups likely_methoxy{

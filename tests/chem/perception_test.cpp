@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <ostream>
@@ -915,6 +916,81 @@ TEST(ExchangeableHydrogens, CountsExplicitHydrogenAtomsOnce) {
     // An explicit [H] atom bonded to O is that O's hydrogen, not a second one.
     EXPECT_EQ(exchangeable(syntax_case("explicit hydrogen atom on methanol O")), 1);
     EXPECT_EQ(exchangeable(syntax_case("explicit hydrogen atoms on methanol C")), 1);
+}
+
+// ---- A shared Perception -----------------------------------------------------------
+// nmr_equivalence and sphere_codes start from the same ring, aromaticity and resonance
+// work; a Perception does it once for callers that need both (13C scoring after the carbon
+// fit, ADR 0004's 0.3 s budget). Shared or not, the results must be the same.
+
+// Every code of `codes`, atom by atom, radius 0 up.
+std::vector<std::uint64_t> all_codes(const arise::chem::SphereCodes& codes) {
+    std::vector<std::uint64_t> all;
+    all.reserve(codes.atoms() * static_cast<std::size_t>(codes.max_radius() + 1));
+    for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
+        for (int radius = 0; radius <= codes.max_radius(); ++radius) {
+            all.push_back(codes.code(atom, radius));
+        }
+    }
+    return all;
+}
+
+void expect_same_with_perception(const arise::chem::Molecule& m,
+                                 const arise::chem::Perception& perception, std::string_view what) {
+    const auto fresh = arise::chem::nmr_equivalence(m);
+    const auto shared = arise::chem::nmr_equivalence(m, perception);
+    EXPECT_EQ(shared.fewest, fresh.fewest) << what;
+    EXPECT_EQ(shared.most, fresh.most) << what;
+    constexpr int kRadius = 6;
+    EXPECT_EQ(all_codes(arise::chem::sphere_codes(m, perception, kRadius)),
+              all_codes(arise::chem::sphere_codes(m, kRadius)))
+        << what;
+}
+
+TEST(SharedPerception, GivesTheSameEquivalenceAndSphereCodesForEveryC4H8O2Candidate) {
+    const auto imported = arise::io::import_pubchem_csv(arise::test::kPubChemC4H8O2);
+    ASSERT_TRUE(imported.ok()) << imported.error().message;
+    std::size_t compared = 0;
+    for (const auto& candidate : imported.value().candidates) {
+        const auto m = arise::chem::parse_smiles(candidate.smiles);
+        if (!m) {
+            continue;
+        }
+        const arise::chem::Perception perception{m.value()};
+        expect_same_with_perception(m.value(), perception, candidate.name);
+        ++compared;
+    }
+    EXPECT_GT(compared, 100U);
+}
+
+TEST(SharedPerception, GivesTheSameResultsForAVariedSetOfNamedCompounds) {
+    // The check is only that shared and fresh results agree; the compounds just vary the
+    // input (the C4H8O2 search above and the benchmark's 9,989 candidates cover far more).
+    constexpr std::array kNames{
+        "Naphthalene", "Fluoranthene",    "Indole",  "Nitroethane", "Pyridine N-Oxide",
+        "Linalool",    "N-Acetylpyrrole", "Benzene", "Methane",     "DL-valine",
+    };
+    for (const auto* name : kNames) {
+        const auto m = arise::chem::parse_smiles(compound_smiles(name));
+        ASSERT_TRUE(m) << name;
+        const arise::chem::Perception perception{m.value()};
+        expect_same_with_perception(m.value(), perception, name);
+    }
+}
+
+TEST(SharedPerception, MadeFromAMoleculeOfAnotherSizeIsWorkedOutAfresh) {
+    const auto benzene = arise::chem::parse_smiles(compound_smiles("Benzene"));
+    const auto toluene = arise::chem::parse_smiles(compound_smiles("Toluene"));
+    ASSERT_TRUE(benzene && toluene);
+    const arise::chem::Perception of_benzene{benzene.value()};
+    expect_same_with_perception(toluene.value(), of_benzene, "toluene with benzene's");
+}
+
+TEST(SharedPerception, AnEmptyMoleculeHasNothingToShare) {
+    const arise::chem::Molecule empty;
+    const arise::chem::Perception perception{empty};
+    EXPECT_TRUE(arise::chem::nmr_equivalence(empty, perception).most.empty());
+    EXPECT_EQ(arise::chem::sphere_codes(empty, perception, 4).atoms(), 0U);
 }
 
 }  // namespace

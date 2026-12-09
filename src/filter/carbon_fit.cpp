@@ -207,6 +207,7 @@ CarbonFit fit_carbons(const chem::Molecule& molecule,
     CarbonFit fit;
     fit.environments_fewest = chem::carbon_environments(molecule, equivalence.fewest);
     fit.environments_most = static_cast<int>(environments.size());
+    fit.most_classes = equivalence.most;
     const auto count = static_cast<int>(peaks.size());
     fit.assumed_overlaps = std::max(0, fit.environments_fewest - count);
     if (fit.assumed_overlaps > 0) {
@@ -241,13 +242,28 @@ CarbonFit fit_carbons(const chem::Molecule& molecule,
 core::Result<CarbonFit> check_carbon_fit(const chem::Molecule& molecule,
                                          std::span<const nmr1d::CarbonAssignment> peaks,
                                          SuggestOptions options) {
-    if (peaks.empty()) {
-        return no_peaks();
-    }
-    return fit_carbons(molecule, peaks, chem::nmr_equivalence(molecule), options);
+    return check_carbon_fit(molecule, chem::Perception{molecule}, peaks, options);
 }
 
 core::Result<CarbonFit> check_carbon_fit(const chem::Molecule& molecule,
+                                         const chem::Perception& perception,
+                                         std::span<const nmr1d::CarbonAssignment> peaks,
+                                         SuggestOptions options) {
+    if (peaks.empty()) {
+        return no_peaks();
+    }
+    return fit_carbons(molecule, peaks, chem::nmr_equivalence(molecule, perception), options);
+}
+
+core::Result<CarbonFit> check_carbon_fit(const chem::Molecule& molecule,
+                                         std::span<const nmr1d::CarbonAssignment> peaks,
+                                         const ConfirmedCarbonCounts& confirmed,
+                                         SuggestOptions options) {
+    return check_carbon_fit(molecule, chem::Perception{molecule}, peaks, confirmed, options);
+}
+
+core::Result<CarbonFit> check_carbon_fit(const chem::Molecule& molecule,
+                                         const chem::Perception& perception,
                                          std::span<const nmr1d::CarbonAssignment> peaks,
                                          const ConfirmedCarbonCounts& confirmed,
                                          SuggestOptions options) {
@@ -260,7 +276,7 @@ core::Result<CarbonFit> check_carbon_fit(const chem::Molecule& molecule,
     if (peaks.empty()) {
         return no_peaks();
     }
-    const auto equivalence = chem::nmr_equivalence(molecule);
+    const auto equivalence = chem::nmr_equivalence(molecule, perception);
     auto fit = fit_carbons(molecule, peaks, equivalence, options);
     const auto& classes = equivalence.most;
 

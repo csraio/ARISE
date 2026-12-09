@@ -5,6 +5,7 @@
 #include "prune_pipeline.hpp"
 
 #include "arise/chem/perception.hpp"
+#include "arise/predict/score.hpp"
 #include "pubchem_fixture.hpp"
 #include "reference_fixtures.hpp"
 
@@ -12,7 +13,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -210,6 +215,114 @@ TEST(BenchmarkChain, RanksExactlyAsTheFilterFunctionsDo) {
     EXPECT_EQ(arise::bench::rank(fits.value()), arise::filter::order_by_fit(direct));
 }
 
+// The first `records` data lines of the nmrshiftdb2 13C extract, comments kept: a small
+// table is enough to check that the scoring stage adds nothing of its own.
+std::string extract_head(std::size_t records) {
+    const auto all = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
+    std::size_t end = 0;
+    std::size_t data = 0;
+    while (end < all.size() && data < records) {
+        const auto next = all.find('\n', end);
+        data += all[end] == '#' ? 0U : 1U;
+        end = next == std::string::npos ? all.size() : next + 1;
+    }
+    return all.substr(0, end);
+}
+
+TEST(BenchmarkTable, BuildsTheShiftTableFromTheExtract) {
+    const auto table = arise::bench::benchmark_table(extract_head(300));
+    EXPECT_EQ(table.max_radius(), 4);
+    for (int radius = 0; radius <= 4; ++radius) {
+        EXPECT_GT(table.entries(radius), 0U) << radius;
+    }
+    EXPECT_EQ(arise::bench::benchmark_table("").entries(0), 0U);
+}
+
+// predict::score_carbons called directly, or none if it fails.
+std::optional<arise::predict::CarbonScore> direct_score(
+    const arise::chem::Molecule& molecule, const std::vector<arise::nmr1d::CarbonAssignment>& peaks,
+    const arise::predict::ShiftTable& table) {
+    auto scored = arise::predict::score_carbons(molecule, peaks, table);
+    EXPECT_TRUE(scored);
+    return scored ? std::optional{std::move(scored).value()} : std::nullopt;
+}
+
+// Each score is score_carbons' own, none for an eliminated candidate; returns how many
+// were scored.
+std::size_t expect_direct_scores(
+    const std::vector<arise::chem::Molecule>& molecules,
+    const std::vector<arise::filter::CarbonFit>& fits,
+    const std::vector<std::optional<arise::predict::CarbonScore>>& scores,
+    const std::vector<arise::nmr1d::CarbonAssignment>& peaks,
+    const arise::predict::ShiftTable& table) {
+    std::size_t scored = 0;
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        const bool eliminated = fits[i].verdict.tier == Tier::Eliminated;
+        const auto expected = eliminated ? std::nullopt : direct_score(molecules[i], peaks, table);
+        EXPECT_EQ(scores[i], expected) << i;
+        scored += eliminated ? 0U : 1U;
+    }
+    return scored;
+}
+
+// Pruning hands each kept candidate's perception on to scoring (as the pipeline does), and
+// none for an eliminated one; the fits are those of pruning without them.
+void expect_kept_perceptions(const arise::bench::Parsed& parsed,
+                             const arise::bench::Evidence& evidence,
+                             const std::vector<arise::filter::CarbonFit>& fits,
+                             const std::vector<std::optional<arise::chem::Perception>>& kept) {
+    const auto plain_fits = arise::bench::prune(parsed.molecules, evidence);
+    ASSERT_TRUE(plain_fits);
+    EXPECT_EQ(fits, plain_fits.value());
+    ASSERT_EQ(kept.size(), parsed.molecules.size());
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        EXPECT_EQ(kept[i].has_value(), fits[i].verdict.tier != Tier::Eliminated) << i;
+    }
+}
+
+TEST(BenchmarkChain, ScoresExactlyAsScoreCarbonsDoes) {
+    const auto parsed = small_search();
+    const auto table = arise::bench::benchmark_table(extract_head(300));
+    arise::bench::Evidence evidence;
+    evidence.peaks = benchmark_case().peaks;
+    // Confirming no OH/NH eliminates some candidates, which must get no score.
+    evidence.exchangeable = arise::filter::ConfirmedExchangeable{.min = 0, .max = 0};
+    std::vector<std::optional<arise::chem::Perception>> perceptions;
+    const auto fits = arise::bench::prune(parsed.molecules, evidence, perceptions);
+    ASSERT_TRUE(fits);
+    expect_kept_perceptions(parsed, evidence, fits.value(), perceptions);
+    const auto scores =
+        arise::bench::score(parsed.molecules, fits.value(), perceptions, evidence.peaks, table);
+    ASSERT_TRUE(scores);
+    ASSERT_EQ(scores.value().size(), parsed.molecules.size());
+    EXPECT_GT(
+        expect_direct_scores(parsed.molecules, fits.value(), scores.value(), evidence.peaks, table),
+        0U);
+    // Without the perceptions (none kept), scoring works them out and gives the same scores.
+    const std::vector<std::optional<arise::chem::Perception>> none(parsed.molecules.size());
+    const auto afresh =
+        arise::bench::score(parsed.molecules, fits.value(), none, evidence.peaks, table);
+    ASSERT_TRUE(afresh);
+    EXPECT_EQ(afresh.value(), scores.value());
+}
+
+TEST(BenchmarkChain, ScoringNeedsOneFitAndOnePerceptionPerMolecule) {
+    const auto parsed = small_search();
+    const auto table = arise::bench::benchmark_table(extract_head(50));
+    const std::vector<std::optional<arise::chem::Perception>> perceptions(parsed.molecules.size());
+    const std::vector<arise::filter::CarbonFit> fits(parsed.molecules.size() + 1);
+    const auto scores =
+        arise::bench::score(parsed.molecules, fits, perceptions, benchmark_case().peaks, table);
+    ASSERT_FALSE(scores);
+    EXPECT_EQ(scores.error().code, ErrorCode::InvalidArgument);
+    const std::vector<arise::filter::CarbonFit> one_each(parsed.molecules.size());
+    const std::vector<std::optional<arise::chem::Perception>> too_few(parsed.molecules.size() - 1);
+    const auto short_of_perceptions =
+        arise::bench::score(parsed.molecules, one_each, too_few, benchmark_case().peaks, table);
+    ASSERT_FALSE(short_of_perceptions);
+    EXPECT_EQ(short_of_perceptions.error().code, ErrorCode::InvalidArgument);
+}
+
 // Indices whose Eliminated verdict disagrees with the molecule having OH/NH protons.
 std::vector<std::size_t> elimination_mismatches(const std::vector<arise::chem::Molecule>& molecules,
                                                 const std::vector<arise::filter::CarbonFit>& fits) {
@@ -291,6 +404,41 @@ TEST(BenchmarkReference, TheTrueStructureStaysActiveInEveryScenario) {
 #endif
 }
 
+// Speed work on chem::sphere_codes must leave every code unchanged: this fingerprints every
+// atom's codes, radius 0 to 6, of every candidate of the full case (FNV-1a over the codes in
+// atom order). Recorded 2026-12-09 from the sphere codes as merged in PR #44, before the
+// speed-up of PR #56; regenerate only on purpose (the code definition changed), saying why
+// in the commit message. CodesAreTheSameOnEveryPlatform covers the platforms.
+TEST(BenchmarkReference, SphereCodesOfEveryCandidateMatchTheRecordedFingerprint) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the full case is timed by arise_bench; far slower under wasm checks";
+#else
+    constexpr int kRadius = 6;
+    const auto csv = arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks);
+    const auto imported = arise::bench::clean(csv);
+    ASSERT_TRUE(imported);
+    const auto parsed = arise::bench::parse(imported.value());
+    ASSERT_GE(parsed.molecules.size(), 9989U);
+    std::uint64_t fingerprint = 1469598103934665603ULL;  // FNV-1a offset basis
+    std::uint64_t shared = fingerprint;  // the same codes through a shared chem::Perception
+    for (const auto& molecule : parsed.molecules) {
+        const auto codes = arise::chem::sphere_codes(molecule, kRadius);
+        const auto shared_codes =
+            arise::chem::sphere_codes(molecule, arise::chem::Perception{molecule}, kRadius);
+        for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
+            for (int radius = 0; radius <= kRadius; ++radius) {
+                fingerprint = (fingerprint ^ codes.code(atom, radius)) * 1099511628211ULL;
+                shared = (shared ^ shared_codes.code(atom, radius)) * 1099511628211ULL;
+            }
+        }
+    }
+    std::cout << "[ sphere codes ] " << parsed.molecules.size() << " candidates, fingerprint "
+              << std::hex << fingerprint << std::dec << "\n";
+    EXPECT_EQ(fingerprint, 0x989122b65f41fd31ULL);
+    EXPECT_EQ(shared, 0x989122b65f41fd31ULL);
+#endif
+}
+
 // ---- Timing helpers --------------------------------------------------------------------
 
 TEST(BenchmarkSummary, GivesMinMedianMax) {
@@ -332,6 +480,19 @@ TEST(BenchmarkOptions, DefaultsAndValues) {
     const auto decimal = options({"--budget-ms", "2.5"});
     ASSERT_TRUE(decimal);
     EXPECT_EQ(decimal.value().budget_ms, 2.5);
+    EXPECT_FALSE(none.value().score_budget_ms);
+    const auto both = options({"--budget-ms", "300", "--score-budget-ms", "250"});
+    ASSERT_TRUE(both);
+    EXPECT_EQ(both.value().budget_ms, 300.0);
+    EXPECT_EQ(both.value().score_budget_ms, 250.0);
+    const auto score_only = options({"--score-budget-ms", "2.5"});
+    ASSERT_TRUE(score_only);
+    EXPECT_FALSE(score_only.value().budget_ms);
+    EXPECT_EQ(score_only.value().score_budget_ms, 2.5);
+    EXPECT_FALSE(none.value().table_path);
+    const auto table = options({"--table", "shipped.arst"});
+    ASSERT_TRUE(table);
+    EXPECT_EQ(table.value().table_path, std::optional<std::string>{"shipped.arst"});
 }
 
 TEST(BenchmarkOptions, RejectsBadArguments) {
@@ -345,6 +506,12 @@ TEST(BenchmarkOptions, RejectsBadArguments) {
              {"--budget-ms", "-1"},
              {"--budget-ms", "fast"},
              {"--budget-ms"},
+             {"--score-budget-ms", "0"},
+             {"--score-budget-ms", "-1"},
+             {"--score-budget-ms", "fast"},
+             {"--score-budget-ms"},
+             {"--table"},
+             {"--table", ""},
              {"--verbose"},
          }) {
         const auto result = options(args);

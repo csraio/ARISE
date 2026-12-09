@@ -3,6 +3,7 @@
 #include "arise/chem/perception.hpp"
 #include "arise/core/error.hpp"
 #include "arise/io/number.hpp"
+#include "group_shifts.hpp"
 
 #include <algorithm>
 #include <array>
@@ -250,9 +251,19 @@ Parsed parse(const io::PubChemImport& imported) {
 
 core::Result<std::vector<filter::CarbonFit>> prune(std::span<const chem::Molecule> molecules,
                                                    const Evidence& evidence) {
+    std::vector<std::optional<chem::Perception>> perceptions;
+    return prune(molecules, evidence, perceptions);
+}
+
+core::Result<std::vector<filter::CarbonFit>> prune(
+    std::span<const chem::Molecule> molecules, const Evidence& evidence,
+    std::vector<std::optional<chem::Perception>>& perceptions) {
     std::vector<filter::CarbonFit> fits;
     fits.reserve(molecules.size());
-    for (const auto& molecule : molecules) {
+    perceptions.clear();
+    perceptions.resize(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        const auto& molecule = molecules[i];
         auto groups = filter::check_confirmed_groups(molecule, evidence.groups);
         if (!groups) {
             return groups.error();
@@ -269,15 +280,70 @@ core::Result<std::vector<filter::CarbonFit>> prune(std::span<const chem::Molecul
             fits.push_back(std::move(eliminated));
             continue;
         }
-        auto fit = evidence.counts
-                       ? filter::check_carbon_fit(molecule, evidence.peaks, *evidence.counts)
-                       : filter::check_carbon_fit(molecule, evidence.peaks);
+        const auto& perception = perceptions[i].emplace(molecule);
+        auto fit = evidence.counts ? filter::check_carbon_fit(molecule, perception, evidence.peaks,
+                                                              *evidence.counts)
+                                   : filter::check_carbon_fit(molecule, perception, evidence.peaks);
         if (!fit) {
             return fit.error();
         }
         fits.push_back(std::move(fit).value());
     }
     return fits;
+}
+
+predict::ShiftTable benchmark_table(std::string_view extract_text) {
+    const auto rows = tools::parse_shift_extract(extract_text);
+    std::vector<chem::Molecule> molecules;
+    std::vector<std::vector<std::optional<core::Ppm>>> shifts;
+    molecules.reserve(rows.size());
+    shifts.reserve(rows.size());
+    for (const auto& row : rows) {
+        auto molecule = chem::parse_smiles(row.smiles);
+        if (!molecule || molecule.value().atoms().size() != row.shifts.size()) {
+            continue;
+        }
+        molecules.push_back(std::move(molecule).value());
+        auto& mine = shifts.emplace_back();
+        mine.reserve(row.shifts.size());
+        for (const auto& shift : row.shifts) {
+            mine.push_back(shift ? std::optional{core::Ppm{*shift}} : std::nullopt);
+        }
+    }
+    std::vector<predict::ShiftExample> examples;
+    examples.reserve(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        examples.push_back({.molecule = &molecules[i], .shifts = shifts[i]});
+    }
+    return predict::ShiftTable::build(examples, 4);
+}
+
+core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table) {
+    if (fits.size() != molecules.size() || perceptions.size() != molecules.size()) {
+        return core::Error{
+            .code = core::ErrorCode::InvalidArgument,
+            .message = "the scoring stage needs one fit and one perception per molecule",
+        };
+    }
+    std::vector<std::optional<predict::CarbonScore>> scores(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        if (fits[i].verdict.tier == filter::Tier::Eliminated) {
+            continue;
+        }
+        const auto& kept = perceptions[i];
+        auto scored =
+            kept ? predict::score_carbons(molecules[i], *kept, fits[i].most_classes, peaks, table)
+                 : predict::score_carbons(molecules[i], chem::Perception{molecules[i]},
+                                          fits[i].most_classes, peaks, table);
+        if (!scored) {
+            return std::move(scored).error();
+        }
+        scores[i] = std::move(scored).value();
+    }
+    return scores;
 }
 
 std::vector<std::size_t> rank(std::span<const filter::CarbonFit> fits) {
@@ -313,13 +379,19 @@ core::Result<Options> parse_options(std::span<const std::string_view> args) {
                                std::string{value} + "'");
             }
             options.runs = static_cast<std::size_t>(*runs);
-        } else if (args[i] == "--budget-ms") {
+        } else if (args[i] == "--budget-ms" || args[i] == "--score-budget-ms") {
             const auto budget = io::parse_decimal(value);
             if (!budget || !std::isfinite(budget.value()) || budget.value() <= 0) {
-                return invalid("--budget-ms needs a positive number, got '" + std::string{value} +
-                               "'");
+                return invalid(std::string{args[i]} + " needs a positive number, got '" +
+                               std::string{value} + "'");
             }
-            options.budget_ms = budget.value();
+            (args[i] == "--budget-ms" ? options.budget_ms : options.score_budget_ms) =
+                budget.value();
+        } else if (args[i] == "--table") {
+            if (value.empty()) {
+                return invalid("--table needs a file name");
+            }
+            options.table_path = std::string{value};
         } else {
             return invalid("unknown option '" + std::string{args[i]} + "'");
         }

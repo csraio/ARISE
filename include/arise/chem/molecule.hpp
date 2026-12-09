@@ -49,13 +49,25 @@ public:
     [[nodiscard]] std::span<const Bond> bonds() const noexcept { return bonds_; }
 
     /// Indices into bonds() of the bonds touching `atom`, in SMILES order.
-    [[nodiscard]] std::span<const std::size_t> bonds_of(std::size_t atom) const noexcept;
+    [[nodiscard]] std::span<const std::size_t> bonds_of(std::size_t atom) const noexcept {
+        return std::span<const std::size_t>{adjacency_}.subspan(
+            offsets_[atom], offsets_[atom + 1] - offsets_[atom]);
+    }
 
     /// The atom at the other end of bond `bond` from `atom`.
-    [[nodiscard]] std::size_t neighbor(std::size_t bond, std::size_t atom) const noexcept;
+    [[nodiscard]] std::size_t neighbor(std::size_t bond, std::size_t atom) const noexcept {
+        const auto& b = bonds_[bond];
+        return b.first == atom ? b.second : b.first;
+    }
 
     /// Hydrogens on `atom`: its own count plus explicit [H] atoms bonded to it.
-    [[nodiscard]] int hydrogen_count(std::size_t atom) const noexcept;
+    [[nodiscard]] int hydrogen_count(std::size_t atom) const noexcept {
+        int count = atoms_[atom].hydrogens;
+        for (const auto bond : bonds_of(atom)) {
+            count += atoms_[neighbor(bond, atom)].element == Element::H ? 1 : 0;
+        }
+        return count;
+    }
 
     /// Bond orders to all neighbours plus the atom's own hydrogens.
     [[nodiscard]] int valence(std::size_t atom) const noexcept;
