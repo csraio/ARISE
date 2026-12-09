@@ -46,8 +46,8 @@ Modules (namespace `arise::<module>`), dependencies point downward only:
 neither depends on the other → `chem` (in-house SMILES reader, molecule graph)
 → `filter` (DEPT counts, symmetry, functional groups; candidate-vs-spectrum checks)
 → `predict` (HOSE baseline) → `aniso` (conformers, ring currents) → `pipeline`
-(the web client's stateless calls, text in and JSON out; it uses `filter` and `io` until
-`predict` and `aniso` exist) → `apps/*`. See `docs/adr/0003-hsqc-hmbc-modules.md`.
+(the web client's stateless calls, text in and JSON out; it uses `filter`, `io` and
+`predict`, and `aniso` once it exists) → `apps/*`. See `docs/adr/0003-hsqc-hmbc-modules.md`.
 
 ## Build & test
     git config core.hooksPath .githooks      # once per clone
@@ -65,7 +65,9 @@ macOS (Apple clang) is not in CI: run the dev, asan and release presets locally 
 opening a PR. Apple silicon is not a target; wasm is the cross-platform build, and its
 result does not depend on the machine, so CI's wasm job covers it (no local wasm run
 needed). The asan test preset skips the heavy full-database tests (its "exclude" filter in
-CMakePresets.json): they take most of asan's time, and dev and release run them.
+CMakePresets.json): they take most of asan's time, and dev and release run them. The dev
+test preset (also the commit gate's) skips only the shipped-table download-budget test,
+which builds the whole 13C table (minutes in a debug build); release runs it.
 
 Web client (plan "web client"): the `web` preset builds the engine for the page
 (`apps/wasm`, release) into `build/web/apps/wasm/arise_engine.{js,wasm}`. Its functions take
@@ -84,8 +86,9 @@ job compiles it with every warning as an error and runs the Node tests.
 
 Benchmark (plan 3d; development-only, `bench/`, built with the tests): `arise_bench` times
 cleaning + pruning of a real 10,000+-row PubChem search (the builder's benchmark case) and
-prints min/median/max per stage; `--budget-ms <ms>` exits 1 when the slowest scenario's
-median total is over budget. Time only optimized builds:
+prints min/median/max per stage, plus the scoring of the survivors by predicted 13C;
+`--budget-ms <ms>` exits 1 when the slowest scenario's median pruning total is over budget,
+and `--score-budget-ms <ms>` does the same for the median scoring time. Time only optimized builds:
     cmake --preset release && cmake --build --preset release && build/release/bench/arise_bench
     cmake --preset wasm-release && cmake --build --preset wasm-release   # after emsdk_env.sh
     "$EMSDK_NODE" build/wasm-release/bench/arise_bench.js
@@ -94,7 +97,9 @@ fingerprints nmr_equivalence and the carbon fit for every recorded candidate; sp
 must leave it unchanged. Regenerate it only on purpose, saying why in the commit message.
 CI's `benchmark (300 ms guard)` job runs it with `--budget-ms 300`, natively and in wasm,
 so the speed gained cannot slip back (the chemist's decision, 2026-11-22; CI medians then:
-154 ms native, 201 ms wasm). The 100 ms goal is revisited once the web client exists.
+154 ms native, 201 ms wasm). It also runs `--score-budget-ms 300`, guarding the 0.3 s scoring
+budget of ADR 0004 (the chemist's decision, 2026-12-09; CI medians then: 134 ms native, 177 ms
+wasm, run 48241402457). The 100 ms goal is revisited once the web client exists.
 
 ## C++ conventions
 - C++20, no compiler extensions. Allowed: concepts, `std::span`, `<bit>`,

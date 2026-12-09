@@ -158,6 +158,51 @@ TEST(ScoreCarbons, CarbonsWithoutAPredictionCostOneExpectedError) {
     }
 }
 
+// Given the classes the carbon fit already computed, scoring gives exactly what it gives
+// when it computes them itself (ADR 0004's 0.3 s budget: nmr_equivalence once per candidate).
+// The carbon fit's classes and the shared chem::Perception (worked out once for the fit
+// and the scoring) give the same score as computing both afresh.
+TEST(ScoreCarbons, PrecomputedClassesAndPerceptionGiveTheSameScore) {
+    const auto toluene = named("Toluene");
+    const auto table = table_of(toluene);
+    for (const auto* name : {"Toluene", "P-Xylene", "Benzene", "Acetophenone", "Linalool"}) {
+        const auto m = named(name);
+        const arise::chem::Perception perception{m};
+        for (const auto& peaks : {own_peaks(toluene), own_peaks(m)}) {
+            const auto computed = score_carbons(m, peaks, table);
+            const auto given =
+                score_carbons(m, perception, arise::chem::nmr_equivalence(m).most, peaks, table);
+            ASSERT_TRUE(computed && given) << name;
+            EXPECT_EQ(given.value(), computed.value()) << name;
+        }
+    }
+}
+
+TEST(ScoreCarbons, PrecomputedClassesMustHaveOneClassPerAtom) {
+    const auto toluene = named("Toluene");
+    auto classes = arise::chem::nmr_equivalence(toluene).most;
+    classes.pop_back();
+    const arise::chem::Perception perception{toluene};
+    const auto scored =
+        score_carbons(toluene, perception, classes, own_peaks(toluene), table_of(toluene));
+    ASSERT_FALSE(scored);
+    EXPECT_EQ(scored.error().code, arise::core::ErrorCode::InvalidArgument);
+}
+
+// A perception made from a molecule of another size is worked out afresh.
+TEST(ScoreCarbons, APerceptionOfAnotherMoleculeIsWorkedOutAfresh) {
+    const auto toluene = named("Toluene");
+    const auto acetophenone = named("Acetophenone");
+    const arise::chem::Perception of_toluene{toluene};
+    const auto table = table_of(toluene);
+    const auto peaks = own_peaks(acetophenone);
+    const auto computed = score_carbons(acetophenone, peaks, table);
+    const auto given = score_carbons(acetophenone, of_toluene,
+                                     arise::chem::nmr_equivalence(acetophenone).most, peaks, table);
+    ASSERT_TRUE(computed && given);
+    EXPECT_EQ(given.value(), computed.value());
+}
+
 TEST(ScoreCarbons, RejectsBadInput) {
     const auto toluene = named("Toluene");
     const auto table = table_of(toluene);

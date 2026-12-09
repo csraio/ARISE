@@ -66,20 +66,24 @@ core::Result<std::uint64_t> cid_of(const io::Candidate& candidate) {
     return cid;
 }
 
+// A candidate's fit, and when the fit did not eliminate it, its molecule and perception
+// (kept for scoring, so it does not repeat the fit's ring and aromaticity work).
+struct Assessed {
+    filter::CarbonFit fit;
+    std::optional<chem::Molecule> molecule;
+    std::optional<chem::Perception> perception;
+};
+
 // The candidate's fit: Eliminated when its SMILES does not read or it violates a confirmed
-// group; otherwise the carbon fit.
-core::Result<filter::CarbonFit> fit_of(const io::Candidate& candidate,
+// group; otherwise the carbon fit, with the molecule's perception left in `perception`
+// (made only for candidates the groups keep).
+core::Result<filter::CarbonFit> fit_of(const chem::Molecule& molecule,
                                        std::span<const nmr1d::CarbonAssignment> peaks,
                                        const filter::ConfirmedGroups& confirmed,
-                                       filter::SuggestOptions options) {
+                                       filter::SuggestOptions options,
+                                       std::optional<chem::Perception>& perception) {
     filter::CarbonFit fit;
-    auto molecule = chem::parse_smiles(candidate.smiles);
-    if (!molecule.ok()) {
-        fit.verdict.tier = filter::Tier::Eliminated;
-        fit.verdict.reasons.push_back("the SMILES does not read: " + molecule.error().message);
-        return fit;
-    }
-    auto groups = filter::check_confirmed_groups(molecule.value(), confirmed);
+    auto groups = filter::check_confirmed_groups(molecule, confirmed);
     if (!groups.ok()) {
         return std::move(groups).error();
     }
@@ -87,7 +91,8 @@ core::Result<filter::CarbonFit> fit_of(const io::Candidate& candidate,
         fit.verdict = std::move(groups).value();
         return fit;
     }
-    auto carbon = filter::check_carbon_fit(molecule.value(), peaks, options);
+    perception.emplace(molecule);
+    auto carbon = filter::check_carbon_fit(molecule, *perception, peaks, options);
     if (!carbon.ok() || groups.value().tier == filter::Tier::Active) {
         return carbon;
     }
@@ -100,6 +105,64 @@ core::Result<filter::CarbonFit> fit_of(const io::Candidate& candidate,
     fit.verdict.tier = std::max(fit.verdict.tier, groups.value().tier);
     return fit;
 }
+
+core::Result<Assessed> assess(const io::Candidate& candidate,
+                              std::span<const nmr1d::CarbonAssignment> peaks,
+                              const filter::ConfirmedGroups& confirmed,
+                              filter::SuggestOptions options) {
+    auto molecule = chem::parse_smiles(candidate.smiles);
+    if (!molecule.ok()) {
+        Assessed unread;
+        unread.fit.verdict.tier = filter::Tier::Eliminated;
+        unread.fit.verdict.reasons.push_back("the SMILES does not read: " +
+                                             molecule.error().message);
+        return unread;
+    }
+    std::optional<chem::Perception> perception;
+    auto fit = fit_of(molecule.value(), peaks, confirmed, options, perception);
+    if (!fit.ok()) {
+        return std::move(fit).error();
+    }
+    const bool kept = fit.value().verdict.tier != filter::Tier::Eliminated;
+    if (!kept) {
+        perception.reset();
+    }
+    return Assessed{
+        .fit = std::move(fit).value(),
+        .molecule = kept ? std::optional{std::move(molecule).value()} : std::nullopt,
+        .perception = std::move(perception),
+    };
+}
+
+// Candidate indices best first: by the carbon fit (filter::order_by_fit) without scores;
+// with scores, by tier, then score, then cleaned order.
+std::vector<std::size_t> ranking_order(
+    const std::vector<filter::CarbonFit>& fits,
+    const std::vector<std::optional<predict::CarbonScore>>& scores) {
+    if (scores.empty()) {
+        return filter::order_by_fit(fits);
+    }
+    std::vector<std::size_t> order(fits.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        if (fits[a].verdict.tier != fits[b].verdict.tier) {
+            return fits[a].verdict.tier < fits[b].verdict.tier;
+        }
+        if (scores[a].has_value() != scores[b].has_value()) {
+            return scores[a].has_value();
+        }
+        return scores[a].has_value() && scores[a]->score < scores[b]->score;
+    });
+    return order;
+}
+
+// rank, scoring with `table` when there is one.
+core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubchem_csv,
+                                const SpectraText& spectra,
+                                const filter::ConfirmedGroups& confirmed,
+                                filter::SuggestOptions options, const predict::ShiftTable* table);
 
 }  // namespace
 
@@ -208,6 +271,21 @@ std::optional<chem::Group> group_named(std::string_view name) {
 core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
                            const SpectraText& spectra, const filter::ConfirmedGroups& confirmed,
                            filter::SuggestOptions options) {
+    return rank_with(formula, pubchem_csv, spectra, confirmed, options, nullptr);
+}
+
+core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
+                           const SpectraText& spectra, const filter::ConfirmedGroups& confirmed,
+                           filter::SuggestOptions options, const predict::ShiftTable& table) {
+    return rank_with(formula, pubchem_csv, spectra, confirmed, options, &table);
+}
+
+namespace {
+
+core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubchem_csv,
+                                const SpectraText& spectra,
+                                const filter::ConfirmedGroups& confirmed,
+                                filter::SuggestOptions options, const predict::ShiftTable* table) {
     const auto parsed = core::Formula::parse(formula);
     if (!parsed.ok()) {
         return parsed.error();
@@ -222,13 +300,27 @@ core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_cs
     }
     const auto& candidates = imported.value().candidates;
     std::vector<filter::CarbonFit> fits;
+    std::vector<std::optional<predict::CarbonScore>> scores;
     fits.reserve(candidates.size());
-    for (const auto& candidate : candidates) {
-        auto fit = fit_of(candidate, peaks.value(), confirmed, options);
-        if (!fit.ok()) {
-            return std::move(fit).error();
+    if (table != nullptr) {
+        scores.resize(candidates.size());
+    }
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        auto assessed = assess(candidates[i], peaks.value(), confirmed, options);
+        if (!assessed.ok()) {
+            return std::move(assessed).error();
         }
-        fits.push_back(std::move(fit).value());
+        const auto& molecule = assessed.value().molecule;
+        const auto& perception = assessed.value().perception;
+        if (table != nullptr && molecule.has_value() && perception.has_value()) {
+            auto scored = predict::score_carbons(
+                *molecule, *perception, assessed.value().fit.most_classes, peaks.value(), *table);
+            if (!scored.ok()) {
+                return std::move(scored).error();
+            }
+            scores[i] = std::move(scored).value();
+        }
+        fits.push_back(std::move(assessed).value().fit);
     }
     Ranking ranking{
         .formula = parsed.value().hill(),
@@ -237,7 +329,7 @@ core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_cs
         .candidates = {},
     };
     ranking.candidates.reserve(candidates.size());
-    for (const auto index : filter::order_by_fit(fits)) {
+    for (const auto index : ranking_order(fits, scores)) {
         const auto cid = cid_of(candidates[index]);
         if (!cid.ok()) {
             return cid.error();
@@ -251,9 +343,12 @@ core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_cs
             .environments_fewest = fit.environments_fewest,
             .environments_most = fit.environments_most,
             .notes = std::move(fit.notes),
+            .prediction = scores.empty() ? std::nullopt : std::move(scores[index]),
         });
     }
     return ranking;
 }
+
+}  // namespace
 
 }  // namespace arise::pipeline

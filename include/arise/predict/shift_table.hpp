@@ -5,6 +5,7 @@
 // No chemistry is written in: every number comes from the training spectra.
 
 #include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
 #include "arise/core/result.hpp"
 #include "arise/core/units.hpp"
 
@@ -79,7 +80,14 @@ public:
     };
 
 private:
+    // Fills buckets_ from radii_; every way of making a table ends with it.
+    void index();
+
     std::vector<std::vector<Entry>> radii_;  // per radius, sorted by code
+    // Per radius: where each bucket of codes starts in radii_ (a bucket is the codes sharing
+    // their top bits; one more start marks the end), so find() searches one bucket. Derived
+    // from radii_, never written.
+    std::vector<std::vector<std::uint32_t>> buckets_;
 };
 
 /// The predicted shift of one atom, and what it rests on.
@@ -111,6 +119,13 @@ struct PredictOptions {
 /// widest surrounding first (chem::sphere_codes), then narrower ones, until the table holds
 /// it with enough molecules.
 [[nodiscard]] std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
+                                                                 const ShiftTable& table,
+                                                                 PredictOptions options = {});
+
+/// predict_carbon_shifts with the molecule's chem::Perception already done; the same
+/// predictions.
+[[nodiscard]] std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
+                                                                 const chem::Perception& perception,
                                                                  const ShiftTable& table,
                                                                  PredictOptions options = {});
 

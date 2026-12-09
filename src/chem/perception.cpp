@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <utility>
@@ -161,6 +162,7 @@ public:
         on_path_.assign(molecule_->atoms().size(), false);
         for (std::size_t start = 0; start < molecule_->atoms().size(); ++start) {
             if ((*allowed_)[start]) {
+                measure_from(start);
                 path_ = {start};
                 on_path_[start] = true;
                 extend(start);
@@ -171,6 +173,29 @@ public:
     }
 
 private:
+    // Bonds from `start` to every atom a walk from `start` may visit (allowed atoms above
+    // `start`, over ring bonds), searching only as deep as a cycle can reach; kFar beyond.
+    void measure_from(std::size_t start) {
+        distance_.assign(molecule_->atoms().size(), kFar);
+        queue_.clear();
+        distance_[start] = 0;
+        queue_.push_back(start);
+        for (std::size_t head = 0; head < queue_.size(); ++head) {
+            const auto atom = queue_[head];
+            if (distance_[atom] + 1 >= max_size_) {
+                continue;
+            }
+            for (const auto bond : molecule_->bonds_of(atom)) {
+                const auto next = molecule_->neighbor(bond, atom);
+                if ((*ring_bonds_)[bond] && next > start && (*allowed_)[next] &&
+                    distance_[next] == kFar) {
+                    distance_[next] = distance_[atom] + 1;
+                    queue_.push_back(next);
+                }
+            }
+        }
+    }
+
     void extend(std::size_t start) {
         const std::size_t last = path_.back();
         for (const auto bond : molecule_->bonds_of(last)) {
@@ -181,8 +206,11 @@ private:
             if (next == start && path_.size() >= min_size_) {
                 record();
             }
+            // A cycle through `next` has at least path_.size() + distance_[next] atoms (the
+            // way back avoids the path, so it is no shorter than the distance): a longer one
+            // is never recorded, so the walk skips it without changing what it finds.
             if (path_.size() == max_size_ || next <= start || on_path_[next] ||
-                !(*allowed_)[next]) {
+                !(*allowed_)[next] || path_.size() + distance_[next] > max_size_) {
                 continue;
             }
             path_.push_back(next);
@@ -205,8 +233,12 @@ private:
     std::size_t max_size_;
     const std::vector<bool>* ring_bonds_;  // not null; per bond, from ring_bonds()
     const std::vector<bool>* allowed_;     // not null; per atom
+    static constexpr std::size_t kFar = std::numeric_limits<std::size_t>::max() / 2;
+
     std::vector<std::size_t> path_;
     std::vector<bool> on_path_;             // per atom: on path_
+    std::vector<std::size_t> distance_;     // per atom: measure_from() of the current start
+    std::vector<std::size_t> queue_;        // measure_from()'s search queue
     std::vector<std::vector<Ring>> rings_;  // per size
 };
 
@@ -534,6 +566,8 @@ Neighbourhood neighbourhood(const Molecule& molecule, const Aromaticity& aromati
                             const std::set<std::size_t>& delocalized) {
     const std::size_t n = molecule.atoms().size();
     Neighbourhood result;
+    result.links.reserve(2 * molecule.bonds().size());
+    result.offsets.reserve(n + 1);
     result.offsets.push_back(0);
     for (std::size_t i = 0; i < n; ++i) {
         for (const auto bond : molecule.bonds_of(i)) {
@@ -1688,22 +1722,28 @@ std::size_t path_avoiding(const Molecule& molecule, std::size_t from, std::size_
     return 0;
 }
 
-// The size of the smallest ring through each atom (0 if none): the shortest way back to
-// the atom through each of its ring bonds. `in_ring` is ring_bonds(molecule).
+// The size of the smallest ring through each atom (0 if none): the smallest over its ring
+// bonds of the shortest way round through that bond, found once per bond (one search from
+// either end gives the same length). `in_ring` is ring_bonds(molecule).
 std::vector<int> smallest_rings(const Molecule& molecule, const std::vector<bool>& in_ring) {
     std::vector<int> sizes(molecule.atoms().size(), 0);
     std::vector<std::size_t> distance;
     std::vector<std::size_t> queue;
-    for (std::size_t atom = 0; atom < sizes.size(); ++atom) {
-        for (const auto bond : molecule.bonds_of(atom)) {
-            if (!in_ring[bond]) {
-                continue;
-            }
-            const auto back =
-                path_avoiding(molecule, atom, molecule.neighbor(bond, atom), bond, distance, queue);
-            const int size = static_cast<int>(back) + 1;
-            if (back > 0 && (sizes[atom] == 0 || size < sizes[atom])) {
-                sizes[atom] = size;
+    const auto bonds = molecule.bonds();
+    for (std::size_t bond = 0; bond < bonds.size(); ++bond) {
+        if (!in_ring[bond]) {
+            continue;
+        }
+        const auto first = bonds[bond].first;
+        const auto second = bonds[bond].second;
+        const auto back = path_avoiding(molecule, first, second, bond, distance, queue);
+        if (back == 0) {
+            continue;
+        }
+        const int size = static_cast<int>(back) + 1;
+        for (const auto end : {first, second}) {
+            if (sizes[end] == 0 || size < sizes[end]) {
+                sizes[end] = size;
             }
         }
     }
@@ -1798,10 +1838,50 @@ std::vector<std::size_t> symmetry_classes(const Molecule& molecule) {
                                    initial_labels(molecule, delocalized), work));
 }
 
+struct Perception::Parts {
+    std::size_t atoms = 0;
+    std::size_t bonds = 0;
+    Aromaticity aromaticity;
+    std::set<std::size_t> delocalized;
+    Neighbourhood links;
+
+    static Parts of(const Molecule& molecule) {
+        Parts parts;
+        parts.atoms = molecule.atoms().size();
+        parts.bonds = molecule.bonds().size();
+        parts.aromaticity = perceive_aromaticity(molecule);
+        parts.delocalized = delocalized_bonds(molecule);
+        parts.links = neighbourhood(molecule, parts.aromaticity, parts.delocalized);
+        return parts;
+    }
+};
+
+Perception::Perception(const Molecule& molecule)
+    : parts_(std::make_unique<const Parts>(Parts::of(molecule))) {}
+Perception::Perception(Perception&&) noexcept = default;
+Perception& Perception::operator=(Perception&&) noexcept = default;
+Perception::~Perception() = default;
+
+const Perception::Parts& Perception::for_molecule(const Molecule& molecule,
+                                                  std::unique_ptr<const Parts>& fresh) const {
+    if (parts_ != nullptr && parts_->atoms == molecule.atoms().size() &&
+        parts_->bonds == molecule.bonds().size()) {
+        return *parts_;
+    }
+    fresh = std::make_unique<const Parts>(Parts::of(molecule));
+    return *fresh;
+}
+
 NmrEquivalence nmr_equivalence(const Molecule& molecule) {
-    const auto aromaticity = perceive_aromaticity(molecule);
-    const auto delocalized = delocalized_bonds(molecule);
-    const auto links = neighbourhood(molecule, aromaticity, delocalized);
+    return nmr_equivalence(molecule, Perception{molecule});
+}
+
+NmrEquivalence nmr_equivalence(const Molecule& molecule, const Perception& perception) {
+    std::unique_ptr<const Perception::Parts> fresh;
+    const auto& parts = perception.for_molecule(molecule, fresh);
+    const auto& aromaticity = parts.aromaticity;
+    const auto& delocalized = parts.delocalized;
+    const auto& links = parts.links;
     const auto& in_ring = aromaticity.ring_bonds;
     RefineWork work;
     const auto topological = refine(links, initial_labels(molecule, delocalized), work);
@@ -1859,14 +1939,23 @@ void SphereCodes::set(std::size_t atom, int radius, std::uint64_t code) noexcept
 }
 
 SphereCodes sphere_codes(const Molecule& molecule, int max_radius) {
+    if (molecule.atoms().empty()) {
+        return {0, max_radius};
+    }
+    return sphere_codes(molecule, Perception{molecule}, max_radius);
+}
+
+SphereCodes sphere_codes(const Molecule& molecule, const Perception& perception, int max_radius) {
     const std::size_t n = molecule.atoms().size();
     SphereCodes codes(n, max_radius);
     if (n == 0) {
         return codes;
     }
-    const auto aromaticity = perceive_aromaticity(molecule);
-    const auto delocalized = delocalized_bonds(molecule);
-    const auto links = neighbourhood(molecule, aromaticity, delocalized);
+    std::unique_ptr<const Perception::Parts> fresh;
+    const auto& parts = perception.for_molecule(molecule, fresh);
+    const auto& aromaticity = parts.aromaticity;
+    const auto& delocalized = parts.delocalized;
+    const auto& links = parts.links;
     const auto charges = charge_invariants(molecule, delocalized);
     const auto rings = smallest_rings(molecule, aromaticity.ring_bonds);
     for (std::size_t i = 0; i < n; ++i) {
@@ -1879,21 +1968,36 @@ SphereCodes sphere_codes(const Molecule& molecule, int max_radius) {
         code = combine(code, as_code(rings[i]));
         codes.set(i, 0, code);
     }
+    // Radius r + 1 from radius r, one layer at a time: `previous` holds every atom's radius-r
+    // code, `around` one atom's (bond kind, neighbour code) pairs, sorted by insertion (few
+    // neighbours; equal pairs are interchangeable, so the order is std::sort's).
+    std::vector<std::uint64_t> previous(n);
+    std::vector<std::uint64_t> current(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        previous[i] = codes.code(i, 0);
+    }
     std::vector<std::pair<int, std::uint64_t>> around;
     for (int radius = 1; radius <= codes.max_radius(); ++radius) {
         for (std::size_t i = 0; i < n; ++i) {
             around.clear();
             for (const auto& link : links.of(i)) {
-                around.emplace_back(link.code, codes.code(link.atom, radius - 1));
+                const std::pair<int, std::uint64_t> next{link.code, previous[link.atom]};
+                around.push_back(next);
+                auto at = around.end() - 1;
+                for (; at != around.begin() && next < *(at - 1); --at) {
+                    *at = *(at - 1);
+                }
+                *at = next;
             }
-            std::sort(around.begin(), around.end());
-            std::uint64_t code = combine(0, codes.code(i, radius - 1));
+            std::uint64_t code = combine(0, previous[i]);
             for (const auto& [kind, neighbour] : around) {
                 code = combine(code, as_code(kind));
                 code = combine(code, neighbour);
             }
+            current[i] = code;
             codes.set(i, radius, code);
         }
+        previous.swap(current);
     }
     return codes;
 }

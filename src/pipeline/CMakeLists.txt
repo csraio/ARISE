@@ -3,5 +3,5 @@ add_library(arise_pipeline
     pipeline.cpp)
 add_library(arise::pipeline ALIAS arise_pipeline)
 
-target_link_libraries(arise_pipeline PUBLIC arise::filter arise::io)
+target_link_libraries(arise_pipeline PUBLIC arise::filter arise::io arise::predict)
 arise_set_warnings(arise_pipeline)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "arise/chem/molecule.hpp"
+#include "arise/chem/perception.hpp"
 #include "arise/core/result.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/exchangeable.hpp"
@@ -8,6 +9,8 @@
 #include "arise/filter/hybridization.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/score.hpp"
+#include "arise/predict/shift_table.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -80,8 +83,31 @@ struct Parsed {
 [[nodiscard]] core::Result<std::vector<filter::CarbonFit>> prune(
     std::span<const chem::Molecule> molecules, const Evidence& evidence);
 
+/// prune, also leaving in `perceptions` each candidate's chem::Perception, which the carbon
+/// fit worked out and scoring reuses (as pipeline::rank does); none for a candidate the hard
+/// checks eliminate.
+[[nodiscard]] core::Result<std::vector<filter::CarbonFit>> prune(
+    std::span<const chem::Molecule> molecules, const Evidence& evidence,
+    std::vector<std::optional<chem::Perception>>& perceptions);
+
 /// Stage 4: filter::order_by_fit.
 [[nodiscard]] std::vector<std::size_t> rank(std::span<const filter::CarbonFit> fits);
+
+/// The 13C shift table the scoring stage uses: predict::ShiftTable::build (radius 4) over
+/// every readable record of `extract_text` (the nmrshiftdb2 13C extract's format). Setup,
+/// not timed. The shipped table is this one with its gaps filled from NMRexp, which only
+/// adds surroundings, so lookups here cost about what they cost there.
+[[nodiscard]] predict::ShiftTable benchmark_table(std::string_view extract_text);
+
+/// Stage 5 (the engine-2 plan, P2): predict::score_carbons with default options on every
+/// candidate the hard checks and the carbon fit did not eliminate, reusing the fit's
+/// classes and the perception pruning kept (worked out afresh where none was kept); none
+/// for an eliminated one. InvalidArgument when `fits` or `perceptions` does not hold one
+/// entry per molecule.
+[[nodiscard]] core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table);
 
 /// Timing statistics of repeated runs, in milliseconds.
 struct Summary {
@@ -93,11 +119,16 @@ struct Summary {
 /// InvalidArgument for no samples or a sample that is negative or not finite.
 [[nodiscard]] core::Result<Summary> summarize(std::vector<double> samples_ms);
 
-/// arise_bench's options: "--runs N" (N >= 1, default 15) and "--budget-ms X" (X > 0;
-/// none by default). InvalidArgument for anything else.
+/// arise_bench's options: "--runs N" (N >= 1, default 15), "--budget-ms X" (X > 0; none by
+/// default; for the slowest scenario's median pruning total), "--score-budget-ms X" (X > 0;
+/// none by default; for the slowest scenario's median scoring time) and "--table FILE" (a
+/// predict::ShiftTable file to score with instead of the one built from the compiled-in extract,
+/// such as the shipped table; read natively only). InvalidArgument for anything else.
 struct Options {
     std::size_t runs = 15;
     std::optional<double> budget_ms;
+    std::optional<double> score_budget_ms;
+    std::optional<std::string> table_path;
 };
 [[nodiscard]] core::Result<Options> parse_options(std::span<const std::string_view> args);
 

@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <string>
 
 namespace arise::predict {
@@ -17,13 +16,15 @@ core::Error invalid(const std::string& message) {
 
 // One carbon group of the candidate with what scoring needs.
 struct Group {
+    std::size_t equivalence_class = 0;
     std::vector<std::size_t> atoms;
     std::optional<core::Ppm> predicted;
     int radius = -1;
     std::optional<nmr1d::CarbonType> type;
 };
 
-double median_of(std::vector<double> values) {
+// The median of `values` (not empty); reorders them.
+double median_of(std::vector<double>& values) {
     std::sort(values.begin(), values.end());
     const std::size_t n = values.size();
     return n % 2 == 1 ? values[n / 2] : (values[(n / 2) - 1] + values[n / 2]) / 2.0;
@@ -31,28 +32,33 @@ double median_of(std::vector<double> values) {
 
 // The candidate's carbon groups (nmr_equivalence's `most` partition), in order of first
 // atom, each with the median prediction of its atoms and the narrowest radius they matched.
+// A candidate has few groups, so each atom's group is found by a scan.
 std::vector<Group> carbon_groups(const chem::Molecule& molecule,
+                                 std::span<const std::size_t> classes,
                                  const std::vector<ShiftPrediction>& predictions) {
-    const auto classes = chem::nmr_equivalence(molecule).most;
-    std::map<std::size_t, std::size_t> group_of_class;
     std::vector<Group> groups;
     for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
         if (molecule.atoms()[atom].element != chem::Element::C) {
             continue;
         }
-        const auto [found, added] = group_of_class.emplace(classes[atom], groups.size());
-        if (added) {
+        auto found = std::find_if(groups.begin(), groups.end(), [&](const Group& group) {
+            return group.equivalence_class == classes[atom];
+        });
+        if (found == groups.end()) {
             groups.push_back({
+                .equivalence_class = classes[atom],
                 .atoms = {},
                 .predicted = std::nullopt,
                 .radius = -1,
                 .type = chem::carbon_type(molecule, atom),
             });
+            found = groups.end() - 1;
         }
-        groups[found->second].atoms.push_back(atom);
+        found->atoms.push_back(atom);
     }
+    std::vector<double> values;
     for (auto& group : groups) {
-        std::vector<double> values;
+        values.clear();
         int radius = -1;
         for (const auto atom : group.atoms) {
             const auto& p = predictions[atom];
@@ -167,15 +173,35 @@ core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
     if (const auto problem = check(peaks, options)) {
         return *problem;
     }
-    const auto groups =
-        carbon_groups(molecule, predict_carbon_shifts(molecule, table, options.predict));
+    const chem::Perception perception{molecule};
+    return score_carbons(molecule, perception, chem::nmr_equivalence(molecule, perception).most,
+                         peaks, table, options);
+}
+
+core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
+                                        const chem::Perception& perception,
+                                        std::span<const std::size_t> most_classes,
+                                        std::span<const nmr1d::CarbonAssignment> peaks,
+                                        const ShiftTable& table, const ScoreOptions& options) {
+    if (const auto problem = check(peaks, options)) {
+        return *problem;
+    }
+    if (most_classes.size() != molecule.atoms().size()) {
+        return core::Error{
+            .code = core::ErrorCode::InvalidArgument,
+            .message = "score_carbons: the equivalence classes need one class per atom",
+        };
+    }
+    auto groups =
+        carbon_groups(molecule, most_classes,
+                      predict_carbon_shifts(molecule, perception, table, options.predict));
     const std::size_t p = peaks.size();
     const std::size_t g = groups.size();
     CarbonScore result;
     result.groups.reserve(g);
-    for (const auto& group : groups) {
+    for (auto& group : groups) {
         result.groups.push_back({
-            .atoms = group.atoms,
+            .atoms = std::move(group.atoms),  // groups keep what pairing reads
             .predicted = group.predicted,
             .radius = group.radius,
             .peak = 0,

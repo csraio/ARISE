@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <string>
@@ -181,6 +182,7 @@ ShiftTable ShiftTable::build(std::span<const ShiftExample> examples, int max_rad
             entries.push_back(entry_of(code, values));  // std::map: codes come ascending
         }
     }
+    table.index();
     return table;
 }
 
@@ -208,6 +210,7 @@ core::Result<ShiftTable> ShiftTable::read(std::span<const std::byte> bytes) {
     if (!reader.at_end()) {
         return parse_error("bytes after the last radius");
     }
+    table.index();
     return table;
 }
 
@@ -250,6 +253,7 @@ ShiftTable ShiftTable::filled_from(const ShiftTable& other) const {
         }
         mine = std::move(merged);
     }
+    filled.index();
     return filled;
 }
 
@@ -263,15 +267,59 @@ std::size_t ShiftTable::entries(int radius) const noexcept {
                : radii_[static_cast<std::size_t>(radius)].size();
 }
 
+namespace {
+
+// Bits of a code that pick its bucket: about 8 entries per bucket (codes are hashes spread
+// evenly over 64 bits), so a lookup reads one start and a few entries instead of searching
+// the whole radius; exact for any spread, since a crowded bucket is binary-searched.
+constexpr unsigned kEntriesPerBucket = 8;
+constexpr unsigned kMaxBucketBits = 24;
+
+unsigned bucket_bits(std::size_t entries) noexcept {
+    return std::min(static_cast<unsigned>(std::bit_width(entries / kEntriesPerBucket)),
+                    kMaxBucketBits);
+}
+
+std::size_t bucket_of(std::uint64_t code, unsigned bits) noexcept {
+    return bits == 0 ? 0 : static_cast<std::size_t>(code >> (64U - bits));
+}
+
+}  // namespace
+
+void ShiftTable::index() {
+    buckets_.assign(radii_.size(), {});
+    for (std::size_t radius = 0; radius < radii_.size(); ++radius) {
+        const auto& entries = radii_[radius];
+        const unsigned bits = bucket_bits(entries.size());
+        auto& starts = buckets_[radius];
+        starts.assign((std::size_t{1} << bits) + 1, 0);
+        // starts[b] = the first entry whose bucket is b or later.
+        std::size_t at = 0;
+        for (std::size_t bucket = 0; bucket + 1 < starts.size(); ++bucket) {
+            while (at < entries.size() && bucket_of(entries[at].code, bits) < bucket) {
+                ++at;
+            }
+            starts[bucket] = static_cast<std::uint32_t>(at);
+        }
+        starts.back() = static_cast<std::uint32_t>(entries.size());
+    }
+}
+
 std::optional<CodeStats> ShiftTable::find(int radius, std::uint64_t code) const {
     if (radius < 0 || static_cast<std::size_t>(radius) >= radii_.size()) {
         return std::nullopt;
     }
     const auto& entries = radii_[static_cast<std::size_t>(radius)];
+    const auto& starts = buckets_[static_cast<std::size_t>(radius)];
+    // starts has 2^bits + 1 values, so its size gives the bucket bits back.
+    const auto bits = static_cast<unsigned>(std::bit_width(starts.size() - 1) - 1);
+    const std::size_t bucket = bucket_of(code, bits);
+    const auto first = entries.begin() + static_cast<std::ptrdiff_t>(starts[bucket]);
+    const auto last = entries.begin() + static_cast<std::ptrdiff_t>(starts[bucket + 1]);
     const auto found = std::lower_bound(
-        entries.begin(), entries.end(), code,
-        [](const Entry& entry, std::uint64_t wanted) { return entry.code < wanted; });
-    if (found == entries.end() || found->code != code) {
+        first, last, code,
+        [](const ShiftTable::Entry& entry, std::uint64_t wanted) { return entry.code < wanted; });
+    if (found == last || found->code != code) {
         return std::nullopt;
     }
     return CodeStats{
@@ -284,8 +332,15 @@ std::optional<CodeStats> ShiftTable::find(int radius, std::uint64_t code) const 
 std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
                                                    const ShiftTable& table,
                                                    PredictOptions options) {
+    return predict_carbon_shifts(molecule, chem::Perception{molecule}, table, options);
+}
+
+std::vector<ShiftPrediction> predict_carbon_shifts(const chem::Molecule& molecule,
+                                                   const chem::Perception& perception,
+                                                   const ShiftTable& table,
+                                                   PredictOptions options) {
     const int top = std::clamp(options.max_radius, 0, table.max_radius());
-    const auto codes = chem::sphere_codes(molecule, top);
+    const auto codes = chem::sphere_codes(molecule, perception, top);
     std::vector<ShiftPrediction> predictions(molecule.atoms().size());
     for (std::size_t atom = 0; atom < predictions.size(); ++atom) {
         if (molecule.atoms()[atom].element != chem::Element::C) {

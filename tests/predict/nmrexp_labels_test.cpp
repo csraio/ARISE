@@ -2,7 +2,10 @@
 // 2026-12-08): the self-training assignments the shipped 13C table is filled from. CMake
 // unpacks them at configure time (tests/CMakeLists.txt). These check where they came from,
 // that every record is usable, that no labelled molecule is an nmrshiftdb2 record, and that
-// the table built from them fits the download budget. Heavy: skipped by the asan preset.
+// the table built from them fits the download budget. Heavy: skipped by the asan preset;
+// the budget test, which builds the whole table (minutes in a debug build), also by the dev
+// preset (the chemist's decision, 2026-12-09), so the release builds check it, in CI on
+// every pull request and locally before one.
 
 #include "arise/chem/molecule.hpp"
 #include "arise/predict/shift_table.hpp"
@@ -67,14 +70,23 @@ struct Labels {
     std::vector<Label> readable;
 };
 
-// The unpacked labels, read once.
+// The unpacked labels' text, read once.
+const std::string& labels_text() {
+    static const std::string text = [] {
+        std::ifstream in{std::string{arise::test::kNmrexpLabelsPath}};
+        std::ostringstream read;
+        read << in.rdbuf();
+        return read.str();
+    }();
+    return text;
+}
+
+// The unpacked labels, read and parsed once (slow in a debug build: tests that need only the
+// text or the SMILES use labels_text()).
 const Labels& labels() {
     static const Labels all = [] {
         Labels read;
-        std::ifstream in{std::string{arise::test::kNmrexpLabelsPath}};
-        std::ostringstream text;
-        text << in.rdbuf();
-        read.text = text.str();
+        read.text = labels_text();
         read.rows = arise::tools::parse_shift_extract(read.text);
         read.readable = readable(read.rows);
         return read;
@@ -121,7 +133,7 @@ TEST(NmrexpLabels, HeaderRecordsTheRunTheSourceAndTheLicences) {
 #ifdef __EMSCRIPTEN__
     GTEST_SKIP() << "reads the unpacked labels file, which only native builds have";
 #else
-    const auto& text = labels().text;
+    const auto& text = labels_text();
     ASSERT_FALSE(text.empty()) << "cannot read " << arise::test::kNmrexpLabelsPath;
     const auto header = text.substr(0, text.find("\n1\t"));
     const std::vector<std::string_view> wanted = {
@@ -163,17 +175,29 @@ TEST(NmrexpLabels, NoLabelledMoleculeIsAnNmrshiftdb2Record) {
 #ifdef __EMSCRIPTEN__
     GTEST_SKIP() << "reads the unpacked labels file, which only native builds have";
 #else
-    // build_nmrexp.py leaves out every nmrshiftdb2 InChI skeleton; this checks the result
-    // with ARISE's own whole-structure fingerprint.
-    std::set<std::vector<std::uint64_t>> known;
-    for (const auto& record : extract_records()) {
-        known.insert(arise::tools::structure_key(record.molecule));
+    // build_nmrexp.py leaves out every nmrshiftdb2 InChI skeleton; this checks the result.
+    // Both files write each molecule as RDKit's canonical, non-stereo Kekule SMILES
+    // (build_reference_sets.py and build_nmrexp.py call MolToSmiles alike), so one structure
+    // is one string when both name the same RDKit version, and strings can be compared
+    // without parsing 678,000 molecules.
+    const auto extract = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
+    const auto version_at = extract.find("# RDKit ");
+    ASSERT_NE(version_at, std::string::npos);
+    const auto version =
+        extract.substr(version_at + 2, extract.find('\n', version_at) - version_at - 2);
+    EXPECT_NE(labels_text().find("# NMRexp extract: " + version + "\n"), std::string::npos)
+        << "the labels' extract was not written by " << version;
+    const auto extract_rows = arise::tools::parse_shift_extract(extract);
+    ASSERT_GE(extract_rows.size(), kReportedBaseRecords);
+    std::set<std::string_view> known;
+    for (const auto& row : extract_rows) {
+        known.insert(row.smiles);
     }
-    // The extract was read whole: the run's report counts its readable records as the base.
-    ASSERT_EQ(extract_records().size(), kReportedBaseRecords);
     std::size_t shared = 0;
-    for (const auto& label : labels().readable) {
-        shared += known.contains(arise::tools::structure_key(label.molecule)) ? 1U : 0U;
+    const auto label_rows = arise::tools::parse_shift_extract(labels_text());
+    ASSERT_EQ(label_rows.size(), kReportedMolecules);
+    for (const auto& row : label_rows) {
+        shared += known.contains(row.smiles) ? 1U : 0U;
     }
     EXPECT_EQ(shared, 0U);
 #endif
@@ -184,6 +208,8 @@ TEST(NmrexpLabels, TheGapFilledTableFitsTheDownloadBudget) {
     GTEST_SKIP() << "reads the unpacked labels file, which only native builds have";
 #else
     // The shipped table: every nmrshiftdb2 record, its gaps filled from the labels.
+    // The extract was read whole: the run's report counts its readable records as the base.
+    ASSERT_EQ(extract_records().size(), kReportedBaseRecords);
     const auto base = arise::predict::ShiftTable::build(examples_of(extract_records()), 4);
     const auto filled =
         base.filled_from(arise::predict::ShiftTable::build(examples_of(labels().readable), 4));
