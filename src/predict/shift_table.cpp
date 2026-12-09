@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <string>
@@ -181,6 +182,7 @@ ShiftTable ShiftTable::build(std::span<const ShiftExample> examples, int max_rad
             entries.push_back(entry_of(code, values));  // std::map: codes come ascending
         }
     }
+    table.index();
     return table;
 }
 
@@ -208,6 +210,7 @@ core::Result<ShiftTable> ShiftTable::read(std::span<const std::byte> bytes) {
     if (!reader.at_end()) {
         return parse_error("bytes after the last radius");
     }
+    table.index();
     return table;
 }
 
@@ -250,6 +253,7 @@ ShiftTable ShiftTable::filled_from(const ShiftTable& other) const {
         }
         mine = std::move(merged);
     }
+    filled.index();
     return filled;
 }
 
@@ -265,58 +269,59 @@ std::size_t ShiftTable::entries(int radius) const noexcept {
 
 namespace {
 
-// The index of the first entry whose code is not below `code` (entries.size() if none), as
-// std::lower_bound finds it. Codes are hashes spread evenly over 64 bits, so the search
-// starts where `code` would sit if they were exactly even, gallops outward in doubling steps
-// until the answer is bracketed, and binary-searches only that bracket: a step or two on
-// real tables instead of ~20 scattered reads, and still exact for any spread.
-std::size_t lower_index(const std::vector<ShiftTable::Entry>& entries, std::uint64_t code) {
-    const std::size_t n = entries.size();
-    if (n == 0) {
-        return 0;
-    }
-    // code / 2^64 * n without overflow: n is below 2^32 (read() takes a u32 count).
-    const auto guess =
-        static_cast<std::size_t>(((code >> 32U) * static_cast<std::uint64_t>(n)) >> 32U);
-    std::size_t lo = 0;
-    std::size_t hi = 0;
-    std::size_t step = 1;
-    if (entries[guess].code >= code) {  // the answer is at or before the guess
-        hi = guess;
-        lo = hi >= step ? hi - step : 0;
-        while (lo > 0 && entries[lo].code >= code) {
-            hi = lo;
-            step *= 2;
-            lo = hi >= step ? hi - step : 0;
-        }
-    } else {  // the answer is after the guess
-        lo = guess + 1;
-        hi = lo;
-        while (hi < n && entries[hi].code < code) {
-            lo = hi + 1;
-            hi = std::min(n, hi + step);
-            step *= 2;
-        }
-    }
-    const auto begin = entries.begin();
-    const auto found = std::lower_bound(
-        begin + static_cast<std::ptrdiff_t>(lo), begin + static_cast<std::ptrdiff_t>(hi), code,
-        [](const ShiftTable::Entry& entry, std::uint64_t wanted) { return entry.code < wanted; });
-    return static_cast<std::size_t>(found - begin);
+// Bits of a code that pick its bucket: about 8 entries per bucket (codes are hashes spread
+// evenly over 64 bits), so a lookup reads one start and a few entries instead of searching
+// the whole radius; exact for any spread, since a crowded bucket is binary-searched.
+constexpr unsigned kEntriesPerBucket = 8;
+constexpr unsigned kMaxBucketBits = 24;
+
+unsigned bucket_bits(std::size_t entries) noexcept {
+    return std::min(static_cast<unsigned>(std::bit_width(entries / kEntriesPerBucket)),
+                    kMaxBucketBits);
+}
+
+std::size_t bucket_of(std::uint64_t code, unsigned bits) noexcept {
+    return bits == 0 ? 0 : static_cast<std::size_t>(code >> (64U - bits));
 }
 
 }  // namespace
+
+void ShiftTable::index() {
+    buckets_.assign(radii_.size(), {});
+    for (std::size_t radius = 0; radius < radii_.size(); ++radius) {
+        const auto& entries = radii_[radius];
+        const unsigned bits = bucket_bits(entries.size());
+        auto& starts = buckets_[radius];
+        starts.assign((std::size_t{1} << bits) + 1, 0);
+        // starts[b] = the first entry whose bucket is b or later.
+        std::size_t at = 0;
+        for (std::size_t bucket = 0; bucket + 1 < starts.size(); ++bucket) {
+            while (at < entries.size() && bucket_of(entries[at].code, bits) < bucket) {
+                ++at;
+            }
+            starts[bucket] = static_cast<std::uint32_t>(at);
+        }
+        starts.back() = static_cast<std::uint32_t>(entries.size());
+    }
+}
 
 std::optional<CodeStats> ShiftTable::find(int radius, std::uint64_t code) const {
     if (radius < 0 || static_cast<std::size_t>(radius) >= radii_.size()) {
         return std::nullopt;
     }
     const auto& entries = radii_[static_cast<std::size_t>(radius)];
-    const std::size_t at = lower_index(entries, code);
-    if (at == entries.size() || entries[at].code != code) {
+    const auto& starts = buckets_[static_cast<std::size_t>(radius)];
+    // starts has 2^bits + 1 values, so its size gives the bucket bits back.
+    const auto bits = static_cast<unsigned>(std::bit_width(starts.size() - 1) - 1);
+    const std::size_t bucket = bucket_of(code, bits);
+    const auto first = entries.begin() + static_cast<std::ptrdiff_t>(starts[bucket]);
+    const auto last = entries.begin() + static_cast<std::ptrdiff_t>(starts[bucket + 1]);
+    const auto found = std::lower_bound(
+        first, last, code,
+        [](const ShiftTable::Entry& entry, std::uint64_t wanted) { return entry.code < wanted; });
+    if (found == last || found->code != code) {
         return std::nullopt;
     }
-    const auto found = entries.begin() + static_cast<std::ptrdiff_t>(at);
     return CodeStats{
         .median = core::Ppm{static_cast<double>(found->median) / kUnitsPerPpm},
         .spread = core::Ppm{static_cast<double>(found->spread) / kUnitsPerPpm},

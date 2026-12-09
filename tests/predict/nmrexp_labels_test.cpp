@@ -2,7 +2,10 @@
 // 2026-12-08): the self-training assignments the shipped 13C table is filled from. CMake
 // unpacks them at configure time (tests/CMakeLists.txt). These check where they came from,
 // that every record is usable, that no labelled molecule is an nmrshiftdb2 record, and that
-// the table built from them fits the download budget. Heavy: skipped by the asan preset.
+// the table built from them fits the download budget. Heavy: skipped by the asan preset;
+// the budget test, which builds the whole table (minutes in a debug build), also by the dev
+// preset (the chemist's decision, 2026-12-09), so the release builds check it, in CI on
+// every pull request and locally before one.
 
 #include "arise/chem/molecule.hpp"
 #include "arise/predict/shift_table.hpp"

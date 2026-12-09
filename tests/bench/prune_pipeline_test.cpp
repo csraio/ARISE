@@ -13,6 +13,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
 #include <limits>
 #include <optional>
 #include <string>
@@ -366,6 +369,36 @@ TEST(BenchmarkReference, TheTrueStructureStaysActiveInEveryScenario) {
     const auto parsed = arise::bench::parse(imported.value());
     EXPECT_EQ(true_structure_tiers(c, parsed),
               (std::vector<std::string>{"worst: active", "typical: active", "no-dept: active"}));
+#endif
+}
+
+// Speed work on chem::sphere_codes must leave every code unchanged: this fingerprints every
+// atom's codes, radius 0 to 6, of every candidate of the full case (FNV-1a over the codes in
+// atom order). Recorded 2026-12-09 from the sphere codes as merged in PR #44, before the
+// speed-up of PR #56; regenerate only on purpose (the code definition changed), saying why
+// in the commit message. CodesAreTheSameOnEveryPlatform covers the platforms.
+TEST(BenchmarkReference, SphereCodesOfEveryCandidateMatchTheRecordedFingerprint) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the full case is timed by arise_bench; far slower under wasm checks";
+#else
+    constexpr int kRadius = 6;
+    const auto csv = arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks);
+    const auto imported = arise::bench::clean(csv);
+    ASSERT_TRUE(imported);
+    const auto parsed = arise::bench::parse(imported.value());
+    ASSERT_GE(parsed.molecules.size(), 9989U);
+    std::uint64_t fingerprint = 1469598103934665603ULL;  // FNV-1a offset basis
+    for (const auto& molecule : parsed.molecules) {
+        const auto codes = arise::chem::sphere_codes(molecule, kRadius);
+        for (std::size_t atom = 0; atom < codes.atoms(); ++atom) {
+            for (int radius = 0; radius <= kRadius; ++radius) {
+                fingerprint = (fingerprint ^ codes.code(atom, radius)) * 1099511628211ULL;
+            }
+        }
+    }
+    std::cout << "[ sphere codes ] " << parsed.molecules.size() << " candidates, fingerprint "
+              << std::hex << fingerprint << std::dec << "\n";
+    EXPECT_EQ(fingerprint, 0x989122b65f41fd31ULL);
 #endif
 }
 

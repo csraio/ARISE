@@ -79,7 +79,14 @@ public:
     };
 
 private:
+    // Fills buckets_ from radii_; every way of making a table ends with it.
+    void index();
+
     std::vector<std::vector<Entry>> radii_;  // per radius, sorted by code
+    // Per radius: where each bucket of codes starts in radii_ (a bucket is the codes sharing
+    // their top bits; one more start marks the end), so find() searches one bucket. Derived
+    // from radii_, never written.
+    std::vector<std::vector<std::uint32_t>> buckets_;
 };
 
 /// The predicted shift of one atom, and what it rests on.

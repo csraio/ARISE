@@ -274,8 +274,9 @@ void expect_find_matches_a_scan(const std::vector<std::uint64_t>& codes) {
     }
 }
 
-// Lookups guess a code's place from its value (codes are hashes, spread evenly); they must
-// stay exact however the codes are spread.
+// Lookups search only the codes sharing a code's top bits (codes are hashes, spread evenly,
+// so each such bucket is small); they must stay exact however the codes are spread, also
+// when one bucket holds nearly every code.
 TEST(ShiftTable, FindsEveryCodeHoweverTheCodesAreSpread) {
     constexpr std::uint64_t kTop = ~std::uint64_t{0};
     std::vector<std::uint64_t> even;

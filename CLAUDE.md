@@ -65,7 +65,9 @@ macOS (Apple clang) is not in CI: run the dev, asan and release presets locally 
 opening a PR. Apple silicon is not a target; wasm is the cross-platform build, and its
 result does not depend on the machine, so CI's wasm job covers it (no local wasm run
 needed). The asan test preset skips the heavy full-database tests (its "exclude" filter in
-CMakePresets.json): they take most of asan's time, and dev and release run them.
+CMakePresets.json): they take most of asan's time, and dev and release run them. The dev
+test preset (also the commit gate's) skips only the shipped-table download-budget test,
+which builds the whole 13C table (minutes in a debug build); release runs it.
 
 Web client (plan "web client"): the `web` preset builds the engine for the page
 (`apps/wasm`, release) into `build/web/apps/wasm/arise_engine.{js,wasm}`. Its functions take
