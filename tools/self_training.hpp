@@ -80,6 +80,13 @@ struct PassStats {
 /// without a shift); ids are the NMRexp numbers.
 [[nodiscard]] std::string to_extract_lines(std::span<const AssignedRecord> records);
 
+/// The '#' header for to_extract_lines' output: the generator and its settings (`base_half`
+/// of nmrshiftdb2, `passes`), the licences (NMRexp's CC BY 4.0 and nmrshiftdb2's), the
+/// columns, and every '#' line of the NMRexp extract (`nmrexp_text`, build_nmrexp.py's
+/// output) after "# NMRexp extract: ". Every line starts with '#'.
+[[nodiscard]] std::string labels_header(std::string_view nmrexp_text, std::string_view base_half,
+                                        int passes);
+
 /// A whole-molecule fingerprint: every atom's sphere code at the widest radius (the atom
 /// count), sorted. Atom order does not change it, so it finds the same structure written
 /// differently; a held-out molecule's NMRexp labels are dropped by it before measuring.

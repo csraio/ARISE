@@ -3,7 +3,8 @@
 //   arise_self_train_shifts <nmrshiftdb2_13c_all.tsv> <nmrexp_13c.tsv> <even|odd|all> [passes]
 // The base table is built from the nmrshiftdb2 extract records with even IDs, odd IDs or all
 // of them; build_nmrexp.py's spectra are assigned with it (tools/self_training). The confident
-// assignments go to standard output in the extract's format. With an even or odd base, the
+// assignments go to standard output in the extract's format, after a header naming their
+// sources (tools::labels_header). With an even or odd base, the
 // other half of the extract (records whose structure the base did not see) is predicted with
 // and without the assignments, and the error is reported on standard error.
 //   arise_self_train_shifts --evaluate <nmrshiftdb2_13c_all.tsv> <assigned.tsv> <even|odd>
@@ -13,10 +14,11 @@
 // held-out molecule is measured with its own NMRexp spectrum. build_nmrexp.py already leaves
 // out every nmrshiftdb2 skeleton (none were dropped from the 2026-12-07 run); this guards
 // against labels from another source.
-//   arise_self_train_shifts --write-table <nmrshiftdb2_13c_all.tsv> <assigned.tsv> <even|odd>
-//       <out.arst>
-// writes that gap-filled table (the same drop applied) as predict::ShiftTable bytes, for the
-// on-demand benchmark report in tests/filter/carbon_fit_reference_test.cpp.
+//   arise_self_train_shifts --write-table <nmrshiftdb2_13c_all.tsv> <assigned.tsv>
+//       <even|odd|all> <out.arst>
+// writes that gap-filled table (the same drop applied) as predict::ShiftTable bytes: from
+// a half for the on-demand benchmark report in tests/filter/carbon_fit_reference_test.cpp,
+// or from all of nmrshiftdb2 for the shipped table.
 #include "arise/chem/perception.hpp"
 #include "group_shifts.hpp"
 #include "self_training.hpp"
@@ -163,8 +165,11 @@ Halves split_halves(const std::vector<Record>& records, const std::vector<Record
     Halves halves;
     std::set<std::vector<std::uint64_t>> seen;
     std::set<std::vector<std::uint64_t>> held_out;
+    const auto in_base = [&](const Record& record) {
+        return base_half == "all" || (base_half == "even") == (record.id % 2 == 0);
+    };
     for (const auto& record : records) {
-        if ((base_half == "even") == (record.id % 2 == 0)) {
+        if (in_base(record)) {
             halves.base.push_back({.molecule = &record.molecule, .shifts = record.shifts});
             seen.insert(record.structure);
         } else {
@@ -172,7 +177,7 @@ Halves split_halves(const std::vector<Record>& records, const std::vector<Record
         }
     }
     for (const auto& record : records) {
-        if ((base_half == "even") != (record.id % 2 == 0) && !seen.contains(record.structure)) {
+        if (!in_base(record) && !seen.contains(record.structure)) {
             halves.tests.push_back(&record);
         }
     }
@@ -197,8 +202,8 @@ std::optional<Inputs> read_inputs(const std::string& extract_path, const std::st
     const std::string extract_text = read_file(extract_path);
     const std::string assigned_text = read_file(assigned_path);
     if (extract_text.empty() || assigned_text.empty() ||
-        (base_half != "even" && base_half != "odd")) {
-        std::cerr << "cannot read the inputs, or the base is not even or odd\n";
+        (base_half != "even" && base_half != "odd" && base_half != "all")) {
+        std::cerr << "cannot read the inputs, or the base is not even, odd or all\n";
         return std::nullopt;
     }
     Inputs inputs{
@@ -215,6 +220,10 @@ std::optional<Inputs> read_inputs(const std::string& extract_path, const std::st
 // --evaluate: three tables on the half the base did not see.
 int evaluate(const std::string& extract_path, const std::string& assigned_path,
              const std::string& base_half) {
+    if (base_half == "all") {
+        std::cerr << "--evaluate needs an even or odd base, so a half is left to test on\n";
+        return 2;
+    }
     const auto inputs = read_inputs(extract_path, assigned_path, base_half);
     if (!inputs) {
         return 1;
@@ -303,7 +312,8 @@ int run(std::span<char*> args) {
                   << " of " << stats[pass].records << " spectra kept, " << stats[pass].carbons
                   << " carbons assigned\n";
     }
-    std::cout << arise::tools::to_extract_lines(assigned);
+    std::cout << arise::tools::labels_header(nmrexp_text, base_half, options.passes)
+              << arise::tools::to_extract_lines(assigned);
     if (base_half == "all") {
         return 0;
     }

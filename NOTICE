@@ -12,6 +12,10 @@ Data in this repository from third parties keeps its own terms, recorded beside 
   (data/NMRSHIFTDB2_LICENSE.txt, tests/data/reference/NMRSHIFTDB2_LICENSE.txt).
 - tests/data/reference/chebi_classes.tsv is derived from ChEBI (www.ebi.ac.uk/chebi),
   licensed under CC BY 4.0.
+- data/nmrexp_13c_labels.tar.gz contains information derived from NMRexp (Wang, Jun-Jie;
+  Zhu, Rong; Zenodo, doi:10.5281/zenodo.17296666), licensed under CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/); see data/NMREXP_NOTICE.md for the
+  attribution and the changes ARISE made.
 - tests/data/reference/bmrb_*.tsv come from the Biological Magnetic Resonance Data Bank
   (bmrb.io); see tests/data/reference/BMRB_NOTICE.md.
 - tests/data/pubchem_*.csv and tests/data/reference/pubchem_*.tsv come from PubChem

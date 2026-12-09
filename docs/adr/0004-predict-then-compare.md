@@ -74,9 +74,9 @@ carbon-typing route first.
   Zenodo 17296666; CC BY 4.0). They are used through self-training: the table assigns
   NMRexp peaks, and only confident, one-to-one pairs are kept. Those labels fill only
   codes nmrshiftdb2 never showed (`ShiftTable::filled_from`).
-- **A small 2D graph network** may be trained the way arXiv 2601.18524 trains on NMRexp
-  (P3b). It is compared head-to-head with the table, and ARISE ships whichever ranks
-  better within the budgets.
+- **No neural network for now.** The plan had a small 2D graph network trained the way
+  arXiv 2601.18524 trains on NMRexp (P3b), compared head-to-head with the table. The
+  chemist shelved it on 2026-12-08 (see Amendments).
 - **DFT shift sets** are not used as training data or as a judge. They are kept only as a
   possible filler for gaps that testing shows.
 
@@ -103,6 +103,18 @@ carbon-typing route first.
   in `docs/results.md`.
 - **Structure elucidation without PubChem** (the rebuild route) is out of scope until a
   "compound not in PubChem" feature is planned.
+
+## Amendments
+- **2026-12-08: P3b shelved (the chemist's decision).** The gap-filled table ships as the
+  13C predictor. A network ARISE trains itself would bring a PyTorch training pipeline,
+  exported weights, C++ inference code and wasm speed checks, for a gain that is plausible
+  but unproven on top of P3. With full DEPT the true structure already ranks first in 55%
+  and in the top 10 in 92% of the confirmation benchmark (58% and 92% with the gap-filled
+  table), so the larger remaining gains are
+  expected from new evidence (P4 HSQC with 1H, P5 HMBC). If a network is revisited, an
+  existing published model is tested against the table on the same benchmark, after its
+  licence and any overlap between its training data and the benchmark are checked, rather
+  than ARISE designing its own.
 
 ## References
 - Jonas & Kuhn 2019, HOSE codes and graph networks on nmrshiftdb2,

@@ -193,3 +193,18 @@ Source: PR #53.
 
 **Size:** each filled table is 27.7 MB, or 16.3 MB gzip-compressed. That is inside the
 40 MB budget.
+
+**The shipped labels (2026-12-08):**
+- **The run:** workflow run 48103500917 (commit `1a27625`), base "all" (33,789 nmrshiftdb2
+  records), 2 passes. It kept 677,851 of 924,040 spectra and assigned 2,740,001 carbons.
+- **Determinism:** the labels' data lines are identical to those of run 47758269096.
+- **The committed file:** `data/nmrexp_13c_labels.tar.gz`, sha256 `af902506…c18d4b`,
+  14.4 MB (63.9 MB unpacked).
+- **The shipped table** (all of nmrshiftdb2, gaps filled from these labels): 32.2 MB,
+  inside the 40 MB budget.
+- **Checks:** no labelled molecule is an nmrshiftdb2 record, by ARISE's own whole-structure
+  fingerprint (`NmrexpLabels.*`, `tests/predict/nmrexp_labels_test.cpp`).
+
+**Decision (the chemist, 2026-12-08).** P3 ships: the shipped 13C table is nmrshiftdb2
+with its gaps filled from NMRexp. P3b, a small neural network trained by ARISE, is shelved
+(ADR 0004, Amendments); P4 is next.

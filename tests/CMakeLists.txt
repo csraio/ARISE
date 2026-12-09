@@ -153,6 +153,18 @@ arise_embed_chunks("${ARISE_BENCHMARK_DIR}/picked.tsv"
 configure_file(fixtures/benchmark_fixtures.hpp.in
                "${CMAKE_CURRENT_BINARY_DIR}/fixtures/benchmark_fixtures.hpp" @ONLY)
 
+# The committed NMRexp labels (data/nmrexp_13c_labels.tar.gz; the chemist's decision,
+# 2026-12-08), unpacked at configure time for the native tests that read them. They are too
+# large to embed in a test binary, so those tests read the unpacked file by path.
+set(ARISE_NMREXP_LABELS_ARCHIVE "${PROJECT_SOURCE_DIR}/data/nmrexp_13c_labels.tar.gz")
+set(ARISE_NMREXP_LABELS_DIR "${CMAKE_BINARY_DIR}/data/nmrexp")
+file(ARCHIVE_EXTRACT INPUT "${ARISE_NMREXP_LABELS_ARCHIVE}"
+     DESTINATION "${ARISE_NMREXP_LABELS_DIR}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ARISE_NMREXP_LABELS_ARCHIVE}")
+set(ARISE_NMREXP_LABELS_PATH "${ARISE_NMREXP_LABELS_DIR}/nmrexp_13c_labels.tsv")
+configure_file(fixtures/nmrexp_fixture.hpp.in
+               "${CMAKE_CURRENT_BINARY_DIR}/fixtures/nmrexp_fixture.hpp" @ONLY)
+
 configure_file(fixtures/reference_fixtures.hpp.in
                "${CMAKE_CURRENT_BINARY_DIR}/fixtures/reference_fixtures.hpp" @ONLY)
 add_library(arise_test_fixtures INTERFACE)
