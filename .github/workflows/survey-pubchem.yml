@@ -1,0 +1,65 @@
+name: survey PubChem (by hand)
+
+# Measures what PubChem snapshots would cost and save (the chemist's plan, 2026-12-09):
+# compounds per formula from PubChem's bulk CID-Mass.gz, and timed live formula searches
+# for a fixed sample (scripts/survey_pubchem.py). Started by hand only ("Run workflow" on
+# GitHub, or `gh workflow run survey-pubchem.yml`), so it never runs on pull requests or
+# blocks CI. Its tables are uploaded as an artifact; they reach main only through a normal
+# pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Formulas to time with live searches"
+        required: false
+        default: "200"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: survey-pubchem
+  cancel-in-progress: false
+
+jobs:
+  survey:
+    name: survey PubChem formulas
+    runs-on: ubuntu-24.04
+    # GitHub's limit for one job is 6 hours.
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the pinned reference tools (RDKit)
+        run: ARISE_REFERENCE_PYTHON="$(command -v python3.13)" sh scripts/install_reference_tools.sh
+
+      - name: Download PubChem's CID-Mass.gz and its MD5
+        run: |
+          set -eu
+          mkdir -p pubchem
+          curl -fsSL --retry 5 -o pubchem/CID-Mass.gz \
+            https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-Mass.gz
+          curl -fsSL --retry 5 -o pubchem/CID-Mass.gz.md5 \
+            https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-Mass.gz.md5
+          ls -l pubchem
+
+      - name: Count compounds per formula
+        run: ~/.local/share/arise-reference/bin/python -I scripts/survey_pubchem.py counts --mass pubchem/CID-Mass.gz --out survey
+
+      - name: Time live formula searches
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: ~/.local/share/arise-reference/bin/python -I scripts/survey_pubchem.py timing --counts survey/counts.tsv --limit "$LIMIT" --out survey
+
+      - name: Upload the survey
+        uses: actions/upload-artifact@v4
+        with:
+          name: pubchem-survey
+          path: survey/
+          if-no-files-found: error
+          retention-days: 30
