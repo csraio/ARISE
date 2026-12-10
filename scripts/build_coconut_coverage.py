@@ -266,6 +266,24 @@ def write_summary(sets, out):
             cells = "\t".join(f"{100 * v:.2f} [{100 * lo:.2f}, {100 * hi:.2f}]"
                               for v, lo, hi in values)
             lines.append(f"{name}\t{kind}\t{value}\t{count}\t{carbons}\t{cells}")
+    # Heavy atoms x rings was added after the first full results (method, "Changes"). It
+    # draws from its own seed, after every other group, so the rows above stay as first
+    # reported.
+    rng = np.random.default_rng(SEED + 1)
+    for name, path in sets:
+        unseen = [m for m in read_measured(path) if m[4] == "none"]
+        for heavy_low, _ in HEAVY:
+            for low, _ in RINGS:
+                h, r = bin_label(heavy_low, HEAVY), bin_label(low, RINGS)
+                members = [m for m in unseen if bin_label(m[1], HEAVY) == h
+                           and bin_label(m[2], RINGS) == r]
+                if not members:
+                    continue
+                count, carbons, values = shares([m[0] for m in members], rng)
+                cells = "\t".join(f"{100 * v:.2f} [{100 * lo:.2f}, {100 * hi:.2f}]"
+                                  for v, lo, hi in values)
+                lines.append(f"{name}\tunseen, heavy atoms x rings\t{h} x {r}\t{count}"
+                             f"\t{carbons}\t{cells}")
     radii = ", ".join(["% carbons unmatched"] +
                       [f"% at radius {r}" for r in range(width - 1)])
     out.write_text("\n".join([

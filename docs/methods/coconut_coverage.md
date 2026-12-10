@@ -135,7 +135,8 @@ natural-product chemists today.
   - ring count (0, 1, 2, 3, 4, 5, 6–7, 8–10, 11+);
   - stereocentres (0, 1–2, 3–5, 6–10, 11+);
   - heavy atoms (1–25, 26–40, 41–60, 61+);
-  - heavy atoms × stereocentres.
+  - heavy atoms × stereocentres;
+  - heavy atoms × rings (added after the first full results; see "Changes").
 
   The nmrshiftdb2 extract only holds molecules up to 25 heavy atoms, and larger molecules
   have more of everything. So the size-matched comparison (both sets at 1–25 heavy atoms)
@@ -225,3 +226,10 @@ rules hold.
   centres, assigned or not), which finds the same centres without labelling them. On the
   dry-run structures (211 COCONUT, 14,172 held-out) the two counts agreed for every
   molecule. No coverage number had been computed, so no hypothesis or rule changed.
+- **2026-12-10, after the first full results (run 48600841018).** H2 states a rise with
+  ring count *within a heavy-atom stratum*, but the strata in section 6 split size only by
+  stereocentres, so the ring half of H2 could not be judged as stated. The heavy atoms ×
+  rings stratum was added to make it judgeable. Its resamples draw from their own seed
+  (20261211), after every other group, so every row reported before it is unchanged byte
+  for byte (checked by comparing the two summaries). No hypothesis, rule or other stratum
+  changed.
