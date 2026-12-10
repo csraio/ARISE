@@ -33,19 +33,40 @@ export async function builtEngine() {
 
 /**
  * The benchmark case (tests/data/reference/benchmark_spectrum.tsv, written by
- * scripts/build_reference_sets.py): its formula, and its peaks with one DEPT type each.
+ * scripts/build_reference_sets.py): its formula, its structure (the true candidate's PubChem
+ * SMILES), and its peaks with one DEPT type each.
  */
 export function benchmarkCase() {
   const peaks = [];
   let formula = "";
+  let structure = "";
   for (const line of repoText("tests/data/reference/benchmark_spectrum.tsv").split("\n")) {
     if (line === "" || line.startsWith("#")) continue;
     const fields = line.split("\t");
     if (fields[0] === "formula") formula = fields[1];
+    if (fields[0] === "structure") structure = fields[1];
     if (fields[0] === "peak") peaks.push({ shift: fields[1], type: fields[2] });
   }
-  if (formula === "" || peaks.length === 0) throw new Error("benchmark case not found");
-  return { formula, peaks };
+  if (formula === "" || structure === "" || peaks.length === 0) {
+    throw new Error("benchmark case not found");
+  }
+  return { formula, structure, peaks };
+}
+
+/**
+ * A file of the web client built by `cmake --build --preset web` (build/web/site), or of the
+ * folder named by ARISE_SITE_DIR, as bytes. Fails (never skips) when it is missing.
+ */
+export function siteFile(path) {
+  const site = process.env.ARISE_SITE_DIR ?? resolve(repoRoot, "build/web/site");
+  try {
+    return new Uint8Array(readFileSync(resolve(site, path)));
+  } catch (error) {
+    throw new Error(
+      `no ${path} in ${site}: build the site with 'cmake --preset web && cmake --build ` +
+        `--preset web' or set ARISE_SITE_DIR (${error.message})`,
+    );
+  }
 }
 
 /**
