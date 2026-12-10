@@ -1,0 +1,101 @@
+name: COCONUT coverage (by hand)
+
+# How well ARISE's 13C shift table covers natural products (the chemist's plan, 2026-12-10;
+# method in docs/methods/coconut_coverage.md). Started by hand only ("Run workflow" on
+# GitHub, or `gh workflow run coconut-coverage.yml`), so it never runs on pull requests or
+# blocks CI. Its tables are uploaded as an artifact; they reach main only through a normal
+# pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Only the first N COCONUT rows (0 = all), for a dry run"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coconut-coverage
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    name: measure COCONUT coverage
+    runs-on: ubuntu-24.04
+    # GitHub's limit for one job is 6 hours.
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the pinned reference tools (RDKit)
+        run: ARISE_REFERENCE_PYTHON="$(command -v python3.13)" sh scripts/install_reference_tools.sh
+
+      - name: Download COCONUT 2.0 (Zenodo record 13897048)
+        run: |
+          set -eu
+          mkdir -p work
+          curl -fsSL --retry 5 -o work/coconut-10-2024.csv.zip \
+            "https://zenodo.org/records/13897048/files/coconut-10-2024.csv.zip?download=1"
+          ls -l work
+
+      - name: Unpack the NMRexp labels
+        run: tar -xzf data/nmrexp_13c_labels.tar.gz -C work
+
+      - name: Prepare the structure sets
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: >-
+          ~/.local/share/arise-reference/bin/python -I scripts/build_coconut_coverage.py inputs
+          --coconut work/coconut-10-2024.csv.zip --labels work/nmrexp_13c_labels.tsv
+          --limit "$LIMIT" --out work
+
+      - name: Build the tools (release)
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target arise_self_train_shifts arise_table_coverage
+
+      - name: Write the shipped and even-half tables
+        run: |
+          set -eu
+          for base in all even; do
+            build/release/tools/arise_self_train_shifts --write-table \
+              tests/data/reference/nmrshiftdb2_13c_all.tsv work/nmrexp_13c_labels.tsv \
+              "$base" "work/table_$base.arst"
+          done
+          sha256sum work/table_*.arst | tee work/tables.sha256
+
+      - name: Measure coverage
+        run: |
+          set -eu
+          mkdir -p coverage
+          run() {
+            build/release/tools/arise_table_coverage "work/table_$1.arst" "work/$2.tsv" \
+              "coverage/$2_$1.tsv" "coverage/$2_$1_missing.tsv"
+          }
+          run all coconut
+          run even coconut
+          run even heldout
+          cp work/coconut.tsv work/heldout.tsv work/tables.sha256 coverage/
+
+      - name: Summarise
+        run: >-
+          ~/.local/share/arise-reference/bin/python -I scripts/build_coconut_coverage.py summary
+          --set coconut-shipped=coverage/coconut_all.tsv
+          --set coconut-even=coverage/coconut_even.tsv
+          --set heldout-even=coverage/heldout_even.tsv
+          --out coverage/summary.tsv
+
+      - name: Upload the measurement
+        uses: actions/upload-artifact@v4
+        with:
+          name: coconut-coverage
+          path: coverage/
+          if-no-files-found: error
+          retention-days: 30

@@ -8,7 +8,7 @@ correction) and optional HSQC/HMBC scoring.
 Two deliverables: the portable C++ engine (native CLI and WebAssembly) and a static
 web client (JavaScript UI). Design: `docs/adr/0002-expert-pipeline-pubchem-web.md`
 (engine 1) and `docs/adr/0004-predict-then-compare.md` (engine 2); measured results in
-`docs/results.md`;
+`docs/results.md`, and paper-ready write-ups of how they were measured in `docs/methods/`;
 the original proposal (no longer in the repository) is partly superseded by ADR 0002.
 Licensed under Apache-2.0 (`LICENSE`); third-party data keeps its own terms (`NOTICE`).
 
