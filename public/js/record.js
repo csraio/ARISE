@@ -1,10 +1,12 @@
 // The record of one search, to download and re-import: the formula, when PubChem was asked,
-// the list it returned, the spectra as entered, and the chemist's choices. PubChem changes
-// over time, so the list itself is kept: re-importing gives the same input, and so the
-// same ranking (golden rule 4).
+// the list it returned, the spectra as entered, the chemist's choices, and the fingerprint
+// of the 13C shift table the ranking was scored with. PubChem changes over time, so the list
+// itself is kept: re-importing gives the same input, and so the same ranking (golden rule
+// 4), when the page's table has the same fingerprint.
 
 export const kRecordFormat = "arise-record";
-export const kRecordVersion = 2;  // 2: adds the 1H spectrum and the likely groups
+// 2: adds the 1H spectrum and the likely groups; 3: adds the shift table's fingerprint.
+export const kRecordVersion = 3;
 
 /** A file that is not a usable record, with the reason. */
 export class RecordError extends Error {
@@ -14,8 +16,23 @@ export class RecordError extends Error {
   }
 }
 
-/** A record from the page's state; `ranking` is the engine's answer, or null. */
-export function makeRecord({ formula, queryDate, pubchemUrl, pubchemCsv, spectra, present, absent, likely, useDept, ranking }) {
+/**
+ * A record from the page's state; `ranking` is the engine's answer, or null, and
+ * `shiftTable` is {sha256} of the table it was scored with, or null when it was not.
+ */
+export function makeRecord({
+  formula,
+  queryDate,
+  pubchemUrl,
+  pubchemCsv,
+  spectra,
+  present,
+  absent,
+  likely,
+  useDept,
+  ranking,
+  shiftTable,
+}) {
   return {
     format: kRecordFormat,
     version: kRecordVersion,
@@ -29,6 +46,7 @@ export function makeRecord({ formula, queryDate, pubchemUrl, pubchemCsv, spectra
     likely: likely ?? [],
     useDept,
     ranking: ranking ?? null,
+    shiftTable: shiftTable ?? null,
   };
 }
 
@@ -78,10 +96,14 @@ export function readRecord(text) {
   }
   if (record.version === 1) {
     // Version 1 had no 1H spectrum and no likely groups.
-    record = { ...record, version: kRecordVersion, likely: [], spectra: { ...record.spectra, proton: null } };
+    record = { ...record, version: 2, likely: [], spectra: { ...record.spectra, proton: null } };
+  }
+  if (record.version === 2) {
+    // Version 2 had no shift table: its rankings were never scored by predicted shifts.
+    record = { ...record, version: kRecordVersion, shiftTable: null };
   }
   if (record.version !== kRecordVersion) {
-    throw new RecordError(`this record is version ${record.version}; this page reads versions 1 and ${kRecordVersion}`);
+    throw new RecordError(`this record is version ${record.version}; this page reads versions 1 to ${kRecordVersion}`);
   }
   for (const field of ["formula", "queryDate", "pubchemUrl", "pubchemCsv"]) requireType(record, field, "string");
   requireType(record, "useDept", "boolean");
@@ -95,6 +117,13 @@ export function readRecord(text) {
   requireSpectrum(record.spectra, "dept135", true);
   requireSpectrum(record.spectra, "dept90", true);
   requireSpectrum(record.spectra, "proton", true);
+  const table = record.shiftTable;
+  if (
+    table !== null &&
+    (typeof table !== "object" || typeof table.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(table.sha256))
+  ) {
+    throw new RecordError("the record's shiftTable must be {sha256} (64 hex digits) or null");
+  }
   if (record.ranking !== null && (typeof record.ranking !== "object" || !Array.isArray(record.ranking.candidates))) {
     throw new RecordError("the record's ranking is malformed");
   }

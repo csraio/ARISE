@@ -8,7 +8,8 @@ import { confirmedFrom, groupChoices } from "./groups.js";
 import { PeakEntryError, spectrumFrom } from "./peaks.js";
 import { PubChemError, countRows, fetchSearch } from "./pubchem.js";
 import { RecordError, makeRecord, readRecord, recordFileName, recordJson, sameRanking } from "./record.js";
-import { pubchemLink, rankingCsv, removalCounts, tierCounts } from "./results.js";
+import { pairingRows, predictionText, pubchemLink, rankingCsv, removalCounts, tierCounts } from "./results.js";
+import { fetchShiftTable, kShiftTablePath, tableFingerprint } from "./table.js";
 
 const kPageSize = 100;
 const kTableRows = 6;
@@ -23,6 +24,11 @@ const state = {
   ticks: {},
   ranking: null,
   shown: 0,
+  table: null, // the engine's ShiftTable object, once downloaded and read
+  tableSha256: null,
+  tableReady: null, // a promise that settles when the table is loaded or has failed
+  rankedPeaks: [], // the 13C peaks the shown ranking was scored against
+  rankedWith: null, // {sha256} of the table the shown ranking was scored with, or null
 };
 
 // ---- messages ----------------------------------------------------------------------
@@ -396,6 +402,16 @@ function candidateRow(candidate, rank) {
       : candidate.environments_fewest === candidate.environments_most
         ? String(candidate.environments_most)
         : `${candidate.environments_fewest}–${candidate.environments_most}`;
+  const fit = cell();
+  if (candidate.prediction === null) {
+    fit.textContent = predictionText(candidate);
+  } else {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = predictionText(candidate);
+    details.append(summary, pairingTable(candidate));
+    fit.append(details);
+  }
   const notes = [...candidate.reasons, ...candidate.notes];
   const reasons = cell();
   if (notes.length > 0) {
@@ -409,6 +425,38 @@ function candidateRow(candidate, rank) {
   }
   cell("smiles").textContent = candidate.smiles;
   return tr;
+}
+
+function pairingTable(candidate) {
+  const table = document.createElement("table");
+  table.className = "pairing";
+  const head = document.createElement("tr");
+  for (const title of ["Observed (ppm)", "Predicted (ppm)", "Difference", "Matched", "Carbons"]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = title;
+    head.append(th);
+  }
+  const thead = document.createElement("thead");
+  thead.append(head);
+  const tbody = document.createElement("tbody");
+  for (const row of pairingRows(candidate, state.rankedPeaks)) {
+    const tr = document.createElement("tr");
+    for (const text of [
+      String(row.observed),
+      row.predicted === null ? "–" : String(row.predicted),
+      row.difference === null ? "–" : String(row.difference),
+      row.bonds === null ? "no match" : `${row.bonds} bond${row.bonds === 1 ? "" : "s"} out`,
+      `${row.carbons}${row.overlap ? ", shares the peak" : ""}`,
+    ]) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  return table;
 }
 
 function filteredCandidates() {
@@ -445,13 +493,17 @@ function rankCandidates() {
   setStatus("ranking-note", "");
   try {
     if (state.search === null) throw new PeakEntryError("search PubChem or load a list first (step 1)");
+    const current = currentSpectra();
     const ranking = state.engine.rank({
       formula: state.search.formula,
       pubchemCsv: state.search.pubchemCsv,
-      spectra: currentSpectra(),
+      spectra: current,
       ...confirmedFrom(state.groupNames, state.ticks),
       useDept: $("use-dept").checked,
+      table: state.table,
     });
+    state.rankedPeaks = state.engine.readSpectra(current);
+    state.rankedWith = state.table === null ? null : { sha256: state.tableSha256 };
     showRanking(ranking);
   } catch (error) {
     showError("ranking-error", error);
@@ -480,6 +532,7 @@ function downloadRecord() {
       ...confirmedFrom(state.groupNames, state.ticks),
       useDept: $("use-dept").checked,
       ranking: state.ranking,
+      shiftTable: state.ranking === null ? null : state.rankedWith,
     });
     download(recordFileName(record.formula, record.queryDate), recordJson(record), "application/json");
   } catch (error) {
@@ -510,19 +563,58 @@ async function openRecord(event) {
     for (const group of record.absent) state.ticks[group] = "absent";
     for (const group of record.likely) state.ticks[group] = "likely";
     readSpectra();
+    await state.tableReady; // rank with the table when it is still downloading
     rankCandidates();
     if (record.ranking !== null && state.ranking !== null) {
+      const savedTable = record.shiftTable?.sha256 ?? null;
+      const tableNow = state.rankedWith?.sha256 ?? null;
       setStatus(
         "ranking-note",
         sameRanking(record.ranking, state.ranking)
           ? "Re-ranked: the same result as the saved one."
-          : "Re-ranked: the result differs from the saved one (this version of ARISE ranks differently).",
+          : savedTable !== tableNow
+            ? "Re-ranked: the result differs from the saved one, which was scored " +
+              (savedTable === null ? "without a 13C shift table." : "with a different 13C shift table.")
+            : "Re-ranked: the result differs from the saved one (this version of ARISE ranks differently).",
       );
     }
   } catch (error) {
     showError("candidates-error", error);
   } finally {
     event.target.value = "";
+  }
+}
+
+// ---- the 13C shift table -----------------------------------------------------------
+
+function megabytes(bytes) {
+  return (bytes / 1e6).toFixed(1);
+}
+
+/** Downloads and reads the shift table; candidates are ranked without it until it is ready. */
+async function loadShiftTable() {
+  try {
+    const bytes = await fetchShiftTable({
+      fetchImpl: (url) => fetch(url),
+      url: kShiftTablePath,
+      onProgress: ({ received, total }) => {
+        setStatus(
+          "table-status",
+          total === null
+            ? `Downloading the 13C shift table: ${megabytes(received)} MB…`
+            : `Downloading the 13C shift table: ${megabytes(received)} of ${megabytes(total)} MB…`,
+        );
+      },
+    });
+    state.tableSha256 = await tableFingerprint(bytes);
+    state.table = state.engine.readShiftTable(bytes);
+    setStatus("table-status", "13C shift table ready: candidates are also scored by predicted 13C shifts.");
+    if (state.ranking !== null) rankCandidates();
+  } catch (error) {
+    setStatus(
+      "table-status",
+      `The 13C shift table did not load (${error.message}): candidates are ranked without predicted shifts.`,
+    );
   }
 }
 
@@ -534,6 +626,7 @@ async function start() {
     state.engine = await loadEngine(createAriseEngine);
     state.groupNames = state.engine.groupNames();
     setStatus("engine-status", "");
+    state.tableReady = loadShiftTable();
   } catch (error) {
     setStatus("engine-status", `The engine did not load: ${error.message}`);
     for (const button of document.querySelectorAll("button")) button.disabled = true;

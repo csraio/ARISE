@@ -21,13 +21,28 @@ const inputs = {
   likely: ["methoxy"],
   useDept: true,
   ranking: { formula: "C3H6O", rows: 0, removed: [], candidates: [] },
+  shiftTable: { sha256: "a".repeat(64) },
 };
 
 test("a record reads back as written", () => {
   const record = makeRecord(inputs);
   assert.equal(record.format, "arise-record");
-  assert.equal(record.version, 2);
+  assert.equal(record.version, 3);
   assert.deepEqual(readRecord(recordJson(record)), record);
+});
+
+test("a record ranked without a shift table records none", () => {
+  const record = makeRecord({ ...inputs, shiftTable: undefined });
+  assert.equal(record.shiftTable, null);
+  assert.deepEqual(readRecord(recordJson(record)), record);
+});
+
+test("a version 2 record still opens, with no shift table", () => {
+  const { shiftTable, ...v2 } = makeRecord(inputs);
+  const read = readRecord(JSON.stringify({ ...v2, version: 2 }));
+  assert.equal(read.version, 3);
+  assert.equal(read.shiftTable, null);
+  assert.deepEqual(read.likely, ["methoxy"]);
 });
 
 test("a record without a ranking is valid", () => {
@@ -36,12 +51,13 @@ test("a record without a ranking is valid", () => {
 });
 
 test("a version 1 record still opens, without 1H and likely groups", () => {
-  const { likely, ...v1 } = makeRecord(inputs);
+  const { likely, shiftTable, ...v1 } = makeRecord(inputs);
   const { proton, ...spectra } = v1.spectra;
   const text = JSON.stringify({ ...v1, version: 1, spectra });
   const read = readRecord(text);
-  assert.equal(read.version, 2);
+  assert.equal(read.version, 3);
   assert.equal(read.spectra.proton, null);
+  assert.equal(read.shiftTable, null);
   assert.deepEqual(read.likely, []);
   assert.deepEqual(read.present, ["ketone"]);
 });
@@ -58,7 +74,7 @@ test("text that is not a record is refused with a reason", () => {
   rejects("not json", /not an ARISE record/);
   rejects("[]", /not an ARISE record/);
   rejects(JSON.stringify({ format: "something else", version: 1 }), /not an ARISE record/);
-  rejects(JSON.stringify({ ...makeRecord(inputs), version: 3 }), /version 3/);
+  rejects(JSON.stringify({ ...makeRecord(inputs), version: 4 }), /version 4/);
 });
 
 test("a record with a missing or wrong field is refused, naming the field", () => {
@@ -86,6 +102,9 @@ test("a record with a missing or wrong field is refused, naming the field", () =
     JSON.stringify({ ...record, spectra: { ...record.spectra, proton: { format: "pasted", text: 4 } } }),
     /proton/,
   );
+  for (const shiftTable of ["abc", { sha256: 5 }, { sha256: "not hex" }, { sha256: "a".repeat(63) }]) {
+    rejects(JSON.stringify({ ...record, shiftTable }), /shiftTable/);
+  }
 });
 
 test("sameRanking compares whole rankings", () => {

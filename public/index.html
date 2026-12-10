@@ -14,6 +14,7 @@
         Candidate structures for a molecular formula, ranked against your 13C and DEPT spectra.
       </p>
       <p id="engine-status" class="status" role="status">Loading the engine…</p>
+      <p id="table-status" class="status" role="status"></p>
     </header>
 
     <main>
@@ -110,6 +111,13 @@
         <p id="ranking-note" class="status" role="status"></p>
         <div id="ranking" hidden>
           <dl id="ranking-summary" class="summary"></dl>
+          <p class="hint">
+            Within each tier, candidates are ordered by how well their predicted 13C shifts fit
+            your peaks: the score, where lower fits better. Open a score to see which predicted
+            carbons each peak was paired with, and how many bonds out the shift table matched
+            their surroundings; wider matches predicted better on held-out data
+            (docs/results.md, P1).
+          </p>
           <div class="row">
             <label for="tier-filter">Show</label>
             <select id="tier-filter">
@@ -127,6 +135,7 @@
                   <th scope="col">CID</th>
                   <th scope="col">Tier</th>
                   <th scope="col">Carbon environments</th>
+                  <th scope="col">Predicted 13C fit</th>
                   <th scope="col">Reasons and notes</th>
                   <th scope="col">SMILES</th>
                 </tr>
