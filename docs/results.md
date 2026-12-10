@@ -292,3 +292,10 @@ records were not sampled, so their bytes per row are assumed to be the same):
 **Not yet measured:** how long a snapshot takes to download from a GitHub release, which
 is the other half of the speed-up.
 
+**Decision (the chemist, 2026-12-10).** Snapshots cover every formula with at least 2
+records in the extract: 4,787 formulas, 81% of its records. They are built by
+`.github/workflows/build-pubchem-snapshots.yml` (`scripts/build_pubchem_snapshots.py`) and
+published as release files. A GitHub release holds at most 1,000 files, so the answers are
+bundled into 256 tar files by the first two hex digits of sha256(formula), with a manifest
+naming each formula's tar file, rows, sha256, query time and URL.
+
