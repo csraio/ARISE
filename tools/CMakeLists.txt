@@ -15,10 +15,18 @@ target_include_directories(arise_table_coverage_lib PUBLIC "${CMAKE_CURRENT_SOUR
 target_link_libraries(arise_table_coverage_lib PUBLIC arise::predict arise::chem)
 arise_set_warnings(arise_table_coverage_lib)
 
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN OR ARISE_SITE_TABLE)
     add_executable(arise_self_train_shifts self_train_shifts.cpp)
     target_link_libraries(arise_self_train_shifts PRIVATE arise_self_training arise_group_shifts)
     arise_set_warnings(arise_self_train_shifts)
+endif()
+if(EMSCRIPTEN AND ARISE_SITE_TABLE)
+    # The web build runs it under Node to write the site's table (apps/wasm): NODERAWFS gives
+    # it the real file system, and the extract and labels need room to grow.
+    target_link_options(arise_self_train_shifts PRIVATE
+        -sNODERAWFS=1 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB)
+endif()
+if(NOT EMSCRIPTEN)
     add_executable(arise_explain_code explain_code.cpp)
     target_link_libraries(arise_explain_code PRIVATE arise_group_shifts)
     arise_set_warnings(arise_explain_code)

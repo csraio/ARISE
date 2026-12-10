@@ -61,7 +61,9 @@
       "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "ARISE_BUILD_TESTS": "OFF"
+        "CMAKE_CROSSCOMPILING_EMULATOR": "$env{EMSDK_NODE}",
+        "ARISE_BUILD_TESTS": "OFF",
+        "ARISE_SITE_TABLE": "ON"
       }
     }
   ],
