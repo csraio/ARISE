@@ -26,6 +26,7 @@ They run only on request, in the release build:
 | BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md` |
 | P2 tuning candidates | 114 records, 8 formulas (PR #43) | `tests/data/reference/nmrshiftdb2_pubchem_matches.tsv` and fixtures |
 | P2b confirmation benchmark | 50 formulas, PubChem fetched 2026-12-07 by workflow run 47744531742 | `tests/data/benchmark/` |
+| PubChem formula survey | `CID-Mass.gz` MD5 `3b6e00ee…3efc` (125,074,497 compounds), live searches 2026-12-10, workflow run 48473040797 | `docs/data/pubchem_survey/` |
 | NMRexp | Zenodo 17296666, CSV MD5 `4e77af655abf917fdc9a07ff97ad6b55`; CC BY 4.0 | not committed; extracted and self-trained by workflow run 47758269096 |
 
 ## Benchmark protocol (P2b)
@@ -247,3 +248,47 @@ native and **393 ms in wasm** (GitHub Actions run 48234934164, `benchmark` job),
 **Decision (the chemist, 2026-12-08).** P3 ships: the shipped 13C table is nmrshiftdb2
 with its gaps filled from NMRexp. P3b, a small neural network trained by ARISE, is shelved
 (ADR 0004, Amendments); P4 is next.
+
+## PubChem snapshots: survey (2026-12-10)
+
+**Why.** Future CLI users need PubChem candidate lists without waiting for a live search
+each time (the chemist's plan, 2026-12-09). Snapshots are to be stored as release assets,
+not in git. This survey measures what they would cost and save, before choosing which
+formulas get one.
+
+**How.** Workflow run 48473040797 (`.github/workflows/survey-pubchem.yml`, commit `a525210`,
+35 minutes on GitHub Actions) ran `scripts/survey_pubchem.py`:
+- `counts`: every formula of the nmrshiftdb2 13C extract (11,124 formulas, 33,789
+  records), with its compound count in PubChem's bulk `CID-Mass.gz`;
+- `timing`: 200 formulas with at least 10 extract records, picked by a fixed hash of the
+  formula, each searched live 3 times (1 s apart) with the same search the web page uses.
+
+The three tables are in `docs/data/pubchem_survey/`, each with its source in its header.
+
+**Live search speed (600 searches, 200 formulas):**
+- Median **2.0 s** per search, 90th percentile 3.7 s; 13 of 600 took over 5 s, the slowest
+  16.6 s.
+- Bigger answers take longer: median 1.3 s under 1,000 rows, 1.9 s for 1,000–5,000,
+  3.0 s for 5,000–20,000, 5.7 s above 20,000.
+- Every search answered, and each formula gave the same number of rows on all 3 tries.
+- The live answer had a few more rows than the bulk file for 171 of the 200 formulas
+  (median 3 more), so the bulk counts are a slightly older picture of PubChem.
+
+**Snapshot size.** The live answers average 38.9 bytes per row, and 9.8 bytes per row after
+`gzip -9` (4.0 times smaller). The largest sampled answer is 325 KB gzipped, the median
+28 KB. Estimated total size of the gzipped snapshots, by how many extract records a formula
+needs (compound counts from `CID-Mass.gz`, times 9.8 bytes; formulas with fewer than 10
+records were not sampled, so their bytes per row are assumed to be the same):
+
+| Rule: formulas with at least | Formulas | Extract records covered | PubChem compounds | Gzipped size |
+|---|---|---|---|---|
+| 1 record (every formula) | 11,124 | 33,789 (100%) | 20.6 million | about 201 MB |
+| 2 records | 4,787 | 27,452 (81%) | 13.6 million | about 133 MB |
+| 3 records | 2,924 | 23,726 (70%) | 9.9 million | about 97 MB |
+| 5 records | 1,600 | 19,227 (57%) | 6.4 million | about 63 MB |
+| 10 records | 673 | 13,303 (39%) | 3.1 million | about 30 MB |
+| 20 records | 226 | 7,438 (22%) | 1.0 million | about 10 MB |
+
+**Not yet measured:** how long a snapshot takes to download from a GitHub release, which
+is the other half of the speed-up.
+
