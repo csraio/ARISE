@@ -75,7 +75,8 @@ export function predictionText(candidate) {
  * list as the engine read it (readSpectra): a pairing's `peak` indexes it. Each row: the
  * observed and predicted shift (ppm), observed minus predicted (rounded to 0.001 ppm), how
  * many bonds out the table matched the carbons' surroundings (null if not at all), how many
- * equivalent carbons the group has, and whether the group shares its peak with another.
+ * equivalent carbons the group has, whether the group shares its peak with another, and the
+ * carbons' atom numbers (their order in the candidate's SMILES).
  */
 export function pairingRows(candidate, peaks) {
   const groups = candidate.prediction?.groups ?? [];
@@ -91,6 +92,7 @@ export function pairingRows(candidate, peaks) {
         bonds: g.radius < 0 ? null : g.radius,
         carbons: g.atoms.length,
         overlap: g.overlap,
+        atoms: g.atoms,
       };
     });
 }

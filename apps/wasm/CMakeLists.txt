@@ -40,6 +40,7 @@ add_custom_target(arise_site ALL
     COMMAND "${CMAKE_COMMAND}" -E copy "${PROJECT_SOURCE_DIR}/public/index.html" "${ARISE_SITE_DIR}/"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/public/css" "${ARISE_SITE_DIR}/css"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/public/js" "${ARISE_SITE_DIR}/js"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/public/vendor" "${ARISE_SITE_DIR}/vendor"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:arise_engine>"
             "$<TARGET_FILE_DIR:arise_engine>/arise_engine.wasm" "${ARISE_SITE_DIR}/engine/"
     DEPENDS arise_engine

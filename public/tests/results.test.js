@@ -87,9 +87,9 @@ test("predictionText says how well the predicted 13C shifts fit, or that none we
 test("pairingRows pairs each observed peak with its predicted carbons, by peak order", () => {
   const peaks = [{ shift: 128.4 }, { shift: 30.1 }, { shift: 77 }];
   assert.deepEqual(pairingRows(ranking.candidates[0], peaks), [
-    { observed: 128.4, predicted: 128.25, difference: 0.15, bonds: 2, carbons: 2, overlap: false },
-    { observed: 30.1, predicted: 30.5, difference: -0.4, bonds: 4, carbons: 1, overlap: false },
-    { observed: 77, predicted: null, difference: null, bonds: null, carbons: 1, overlap: true },
+    { observed: 128.4, predicted: 128.25, difference: 0.15, bonds: 2, carbons: 2, overlap: false, atoms: [1, 2] },
+    { observed: 30.1, predicted: 30.5, difference: -0.4, bonds: 4, carbons: 1, overlap: false, atoms: [0] },
+    { observed: 77, predicted: null, difference: null, bonds: null, carbons: 1, overlap: true, atoms: [3] },
   ]);
   assert.deepEqual(pairingRows(ranking.candidates[1], peaks), []);
 });

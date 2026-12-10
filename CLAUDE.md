@@ -31,7 +31,7 @@ Licensed under Apache-2.0 (`LICENSE`); third-party data keeps its own terms (`NO
 - `include/arise/<module>/` public headers · `src/<module>/` implementation
 - `tests/<module>/` GoogleTest files mirroring `src/` · `tests/golden/` reference data
 - `bench/` in-house benchmark (arise_bench) · `apps/cli/` native CLI · `apps/wasm/` Emscripten bindings
-- `public/` web client (static HTML + JavaScript ES modules, no backend)
+- `public/` web client (static HTML + JavaScript ES modules, no backend; `public/vendor/` pinned third-party JS)
 - `scripts/` Python data builders · `research/` Python experiments
 - `data/` data compiled into the engine at configure time (e.g. measured group shifts),
   each file generated and test-checked, with its source licence beside it
@@ -164,8 +164,10 @@ wasm, run 48241402457). The 100 ms goal is revisited once the web client exists.
 - As few as possible. Pinned exact versions via CMake FetchContent in `third-party/`:
   GoogleTest (tests only); the benchmark uses an in-house timer (the chemist's choice,
   2026-11-22), so no benchmark library. Pinned tools:
-  clang-format/clang-tidy, Emscripten. No RDKit, libcurl or JS framework; whether
-  RDKit is needed for 3D conformers is decided at the anisotropy stage.
+  clang-format/clang-tidy, Emscripten. No RDKit, libcurl or JS framework. The page vendors
+  one library, SmilesDrawer (`public/vendor/smiles-drawer/`, pinned by sha256; the chemist's
+  approval, 2026-12-10, after a trial showed it numbers atoms as ARISE does). Whether RDKit
+  is needed for 3D conformers is decided at the anisotropy stage.
   Ask before adding any new dependency.
 
 ## Git workflow

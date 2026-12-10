@@ -9,7 +9,9 @@ import { PeakEntryError, spectrumFrom } from "./peaks.js";
 import { PubChemError, countRows, fetchSearch } from "./pubchem.js";
 import { RecordError, makeRecord, readRecord, recordFileName, recordJson, sameRanking } from "./record.js";
 import { pairingRows, predictionText, pubchemLink, rankingCsv, removalCounts, tierCounts } from "./results.js";
+import { drawStructure } from "./structure.js";
 import { fetchShiftTable, kShiftTablePath, tableFingerprint } from "./table.js";
+import SmilesDrawer from "../vendor/smiles-drawer/smiles-drawer.min.mjs";
 
 const kPageSize = 100;
 const kTableRows = 6;
@@ -409,7 +411,28 @@ function candidateRow(candidate, rank) {
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = predictionText(candidate);
-    details.append(summary, pairingTable(candidate));
+    details.append(summary);
+    // Drawn when first opened: a ranking can hold thousands of candidates.
+    details.addEventListener(
+      "toggle",
+      () => {
+        const view = document.createElement("div");
+        view.className = "pairing-view";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "structure");
+        view.append(svg);
+        let mark = () => {};
+        try {
+          const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          mark = drawStructure(SmilesDrawer, candidate.smiles, svg, dark ? "dark" : "light");
+        } catch {
+          svg.remove();
+        }
+        view.append(pairingTable(candidate, mark));
+        details.append(view);
+      },
+      { once: true },
+    );
     fit.append(details);
   }
   const notes = [...candidate.reasons, ...candidate.notes];
@@ -427,7 +450,9 @@ function candidateRow(candidate, rank) {
   return tr;
 }
 
-function pairingTable(candidate) {
+// `mark(atoms)` rings those carbons on the drawn structure; hovering over or focusing a row
+// marks the row's carbons.
+function pairingTable(candidate, mark) {
   const table = document.createElement("table");
   table.className = "pairing";
   const head = document.createElement("tr");
@@ -442,6 +467,11 @@ function pairingTable(candidate) {
   const tbody = document.createElement("tbody");
   for (const row of pairingRows(candidate, state.rankedPeaks)) {
     const tr = document.createElement("tr");
+    tr.tabIndex = 0;
+    tr.addEventListener("mouseenter", () => mark(row.atoms));
+    tr.addEventListener("focus", () => mark(row.atoms));
+    tr.addEventListener("mouseleave", () => mark([]));
+    tr.addEventListener("blur", () => mark([]));
     for (const text of [
       String(row.observed),
       row.predicted === null ? "–" : String(row.predicted),
