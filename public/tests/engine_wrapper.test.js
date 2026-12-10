@@ -60,7 +60,7 @@ test("wrapEngine passes every argument through in order", () => {
     ["groupNames", []],
     ["readSpectra", [spectra]],
     ["suggest", [spectra, false]],
-    ["rank", ["F", "csv", spectra, ["p"], ["a"], ["l"], true]],
+    ["rank", ["F", "csv", spectra, ["p"], ["a"], ["l"], true, null]],
     ["readProtons", [spectra]],
   ]);
 });
@@ -70,6 +70,36 @@ test("wrapEngine passes no likely groups when none are given", () => {
   const engine = wrapEngine({ rank: (...args) => (calls.push(args), '{"candidates":[]}') });
   engine.rank({ formula: "F", pubchemCsv: "csv", spectra: {}, present: [], absent: [], useDept: false });
   assert.deepEqual(calls[0][5], []);
+});
+
+test("wrapEngine passes a shift table to rank as the last argument", () => {
+  const calls = [];
+  const table = { kind: "a table object from readShiftTable" };
+  const engine = wrapEngine({ rank: (...args) => (calls.push(args), '{"candidates":[]}') });
+  engine.rank({ formula: "F", pubchemCsv: "csv", spectra: {}, present: [], absent: [], useDept: false, table });
+  assert.equal(calls[0].length, 8);
+  assert.equal(calls[0][7], table);
+});
+
+test("wrapEngine's readShiftTable returns the engine's table object", () => {
+  const table = { delete() {} };
+  const bytes = new Uint8Array([1, 2, 3]);
+  const seen = [];
+  const engine = wrapEngine({ readShiftTable: (b) => (seen.push(b), table) });
+  assert.equal(engine.readShiftTable(bytes), table);
+  assert.deepEqual(seen, [bytes]);
+});
+
+test("wrapEngine's readShiftTable throws the engine's error answer", () => {
+  const engine = wrapEngine({
+    readShiftTable: () => '{"error":{"code":"ParseError","message":"shift table: too short"}}',
+  });
+  assert.throws(() => engine.readShiftTable(new Uint8Array()), { name: "EngineError", code: "ParseError" });
+});
+
+test("wrapEngine's readShiftTable rejects a text answer that is not an error", () => {
+  const engine = wrapEngine({ readShiftTable: () => "{}" });
+  assert.throws(() => engine.readShiftTable(new Uint8Array()), /neither a table nor an error/);
 });
 
 test("wrapEngine throws the engine's errors", () => {

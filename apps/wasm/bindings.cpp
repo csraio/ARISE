@@ -7,17 +7,28 @@
 // A spectrum is {format: "csv" | "pasted", text: string}; the spectra are
 // {carbon: spectrum, dept135: spectrum | null, dept90: spectrum | null,
 //  proton: spectrum | null} (proton may also be left out).
+//
+// The one exception to "JSON text out" is readShiftTable: it reads a 13C shift table's bytes
+// (predict::ShiftTable::read) once and returns it as a JavaScript object of class ShiftTable,
+// so rank can use it without reading 30+ MB again for every ranking. Its failures still come
+// back as JSON error text. The caller frees the object with its delete() method.
 
 #include "arise/core/error.hpp"
 #include "arise/core/result.hpp"
 #include "arise/pipeline/json.hpp"
 #include "arise/pipeline/pipeline.hpp"
+#include "arise/predict/shift_table.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -26,7 +37,18 @@ using arise::core::ErrorCode;
 using arise::core::Result;
 using arise::pipeline::SpectraText;
 using arise::pipeline::SpectrumText;
+using arise::predict::ShiftTable;
 using emscripten::val;
+
+// The JavaScript class ShiftTable: a table read by readShiftTable, held for rank.
+class LoadedTable {
+public:
+    explicit LoadedTable(ShiftTable table) : table_{std::move(table)} {}
+    [[nodiscard]] const ShiftTable& table() const noexcept { return table_; }
+
+private:
+    ShiftTable table_;
+};
 
 Error invalid(const std::string& message) {
     return {.code = ErrorCode::InvalidArgument, .message = message};
@@ -201,30 +223,71 @@ Result<arise::filter::ConfirmedGroups> confirmed_of(const val& present, const va
                                           .likely_present = std::move(maybe).value()};
 }
 
+// The ShiftTable object readShiftTable made, or an error answer as JSON text.
+val read_shift_table(const val& bytes) {
+    if (!bytes.instanceof(val::global("Uint8Array"))) {
+        return val{
+            arise::pipeline::to_json(invalid("the shift table must be bytes (a Uint8Array)"))};
+    }
+    const auto octets = emscripten::convertJSArrayToNumberVector<std::uint8_t>(bytes);
+    std::vector<std::byte> data(octets.size());
+    std::transform(octets.begin(), octets.end(), data.begin(),
+                   [](std::uint8_t octet) { return std::byte{octet}; });
+    auto table = ShiftTable::read(std::span<const std::byte>{data});
+    if (!table.ok()) {
+        return val{arise::pipeline::to_json(table.error())};
+    }
+    return val{LoadedTable{std::move(table).value()}};
+}
+
+// The table `value` holds: none for null or undefined, an error for anything but a
+// ShiftTable object.
+Result<const ShiftTable*> table_of(const val& value) {
+    if (value.isNull() || value.isUndefined()) {
+        return static_cast<const ShiftTable*>(nullptr);
+    }
+    if (!is_object(value) || !value.instanceof(val::module_property("ShiftTable"))) {
+        return invalid("table must be a ShiftTable from readShiftTable, or null");
+    }
+    // A pointer, so the table is not copied: the JavaScript object keeps owning it.
+    return &value.as<const LoadedTable*>(emscripten::allow_raw_pointers())->table();
+}
+
 std::string rank(const val& formula, const val& pubchem_csv, const val& spectra, const val& present,
-                 const val& absent, const val& likely, const val& use_dept) {
+                 const val& absent, const val& likely, const val& use_dept, const val& table) {
     const auto formula_text = string_of(formula, "formula");
     const auto csv = string_of(pubchem_csv, "pubchemCsv");
     const auto parsed = spectra_of(spectra);
     const auto confirmed = confirmed_of(present, absent, likely);
     const auto dept = flag_of(use_dept, "useDept");
+    const auto shifts = table_of(table);
     for (const Error* error :
          {formula_text.ok() ? nullptr : &formula_text.error(), csv.ok() ? nullptr : &csv.error(),
           parsed.ok() ? nullptr : &parsed.error(), confirmed.ok() ? nullptr : &confirmed.error(),
-          dept.ok() ? nullptr : &dept.error()}) {
+          dept.ok() ? nullptr : &dept.error(), shifts.ok() ? nullptr : &shifts.error()}) {
         if (error != nullptr) {
             return arise::pipeline::to_json(*error);
         }
     }
-    return json_of(
-        arise::pipeline::rank(formula_text.value(), csv.value(), parsed.value(), confirmed.value(),
-                              {.use_dept = dept.value()}),
-        [](const arise::pipeline::Ranking& ranking) { return arise::pipeline::to_json(ranking); });
+    const auto write = [](const arise::pipeline::Ranking& ranking) {
+        return arise::pipeline::to_json(ranking);
+    };
+    const arise::filter::SuggestOptions options{.use_dept = dept.value()};
+    if (shifts.value() == nullptr) {
+        return json_of(arise::pipeline::rank(formula_text.value(), csv.value(), parsed.value(),
+                                             confirmed.value(), options),
+                       write);
+    }
+    return json_of(arise::pipeline::rank(formula_text.value(), csv.value(), parsed.value(),
+                                         confirmed.value(), options, *shifts.value()),
+                   write);
 }
 
 }  // namespace
 
 EMSCRIPTEN_BINDINGS(arise_engine) {
+    emscripten::class_<LoadedTable>("ShiftTable");
+    emscripten::function("readShiftTable", &read_shift_table);
     emscripten::function("searchUrl", &search_url);
     emscripten::function("groupNames", &group_names);
     emscripten::function("readSpectra", &read_spectra);

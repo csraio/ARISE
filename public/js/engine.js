@@ -52,11 +52,27 @@ export function wrapEngine(module) {
       return parseAnswer(module.suggest(spectra, useDept));
     },
     /**
+     * Reads a 13C shift table's bytes (a Uint8Array, e.g. the site's data/carbon_shifts.arst)
+     * into an engine object to pass to rank as `table`. Free it with its delete() method.
+     */
+    readShiftTable(bytes) {
+      const answer = module.readShiftTable(bytes);
+      if (typeof answer === "string") {
+        parseAnswer(answer); // throws the engine's EngineError
+        throw new Error(`readShiftTable answered neither a table nor an error: ${answer}`);
+      }
+      return answer;
+    },
+    /**
      * The cleaned PubChem list, ranked: {formula, rows, removed, candidates}. `likely` are
      * groups confirmed from 1H evidence only: candidates without them are back-burnered.
+     * With a `table` from readShiftTable, every candidate not eliminated is also scored by its
+     * predicted 13C shifts (its `prediction`); without one, `prediction` is null.
      */
-    rank({ formula, pubchemCsv, spectra, present, absent, likely = [], useDept }) {
-      return parseAnswer(module.rank(formula, pubchemCsv, spectra, present, absent, likely, useDept));
+    rank({ formula, pubchemCsv, spectra, present, absent, likely = [], useDept, table = null }) {
+      return parseAnswer(
+        module.rank(formula, pubchemCsv, spectra, present, absent, likely, useDept, table),
+      );
     },
   };
 }
