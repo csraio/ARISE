@@ -19,5 +19,6 @@ Data in this repository from third parties keeps its own terms, recorded beside 
 - tests/data/reference/bmrb_*.tsv come from the Biological Magnetic Resonance Data Bank
   (bmrb.io); see tests/data/reference/BMRB_NOTICE.md.
 - tests/data/pubchem_*.csv and tests/data/reference/pubchem_*.tsv come from PubChem
-  (pubchem.ncbi.nlm.nih.gov), NCBI.
+  (pubchem.ncbi.nlm.nih.gov), NCBI. So do the pubchem-snapshots-* release files (built by
+  scripts/build_pubchem_snapshots.py) and docs/data/pubchem_survey/ (scripts/survey_pubchem.py).
 - data/solvent_peaks.tsv holds shift values from published tables, cited in data/README.md.

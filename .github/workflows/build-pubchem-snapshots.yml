@@ -1,0 +1,88 @@
+name: build PubChem snapshots (by hand)
+
+# Ready-made PubChem formula search answers for the CLI (the chemist's plan, 2026-12-09):
+# every formula with at least 2 records in the nmrshiftdb2 13C extract (the chemist's
+# decision, 2026-12-10), fetched by scripts/build_pubchem_snapshots.py in 4 parts side by
+# side, then packed into 256 tar files plus a manifest and checksums. Started by hand only
+# ("Run workflow" on GitHub, or `gh workflow run build-pubchem-snapshots.yml`), so it never
+# runs on pull requests or blocks CI. The files are uploaded as an artifact; the chemist
+# publishes them as release files, never in git.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Only the first N formulas (0 = all), for a dry run"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-pubchem-snapshots
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    name: fetch part ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    # GitHub's limit for one job is 6 hours; the survey's median of 2 s per search
+    # predicts about 50 minutes per part.
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Fetch this part's formulas
+        env:
+          PART: ${{ matrix.part }}
+          LIMIT: ${{ inputs.limit }}
+        run: python3.13 -I scripts/build_pubchem_snapshots.py fetch --part "$PART" --parts 4 --limit "$LIMIT" --out "part$PART"
+
+      - name: Upload this part
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-part-${{ matrix.part }}
+          path: part${{ matrix.part }}/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: pack the release files
+    needs: fetch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download the parts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: snapshot-part-*
+          path: parts
+
+      - name: Pack and check
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: python3.13 -I scripts/build_pubchem_snapshots.py package --parts-dir parts --limit "$LIMIT" --out release
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: pubchem-snapshots
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
