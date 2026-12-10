@@ -97,9 +97,11 @@ def kekule(mol):
 
 def describe(mol):
     """Heavy atoms, rings (RDKit's smallest set) and stereocentres (assigned or not)."""
-    centres = Chem.FindMolChiralCenters(mol, includeUnassigned=True,
-                                        useLegacyImplementation=False)
-    return (mol.GetNumHeavyAtoms(), rdMolDescriptors.CalcNumRings(mol), len(centres))
+    # FindPotentialStereo finds the possible centres without CIP labelling, which
+    # FindMolChiralCenters adds and which fails on some very large COCONUT entries.
+    centres = sum(1 for item in Chem.FindPotentialStereo(mol)
+                  if item.type == Chem.StereoType.Atom_Tetrahedral)
+    return (mol.GetNumHeavyAtoms(), rdMolDescriptors.CalcNumRings(mol), centres)
 
 
 def skeleton(builder, mol):

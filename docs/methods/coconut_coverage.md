@@ -97,7 +97,7 @@ is cited (section 10).
    *unseen* structures (in neither source).
 5. **Descriptors.** Each structure gets three counts from RDKit: heavy atoms; rings
    (`CalcNumRings`, the smallest set of smallest rings); and stereocentres
-   (`FindMolChiralCenters` with unassigned centres included, non-legacy). The stereocentres
+   (tetrahedral centres from `FindPotentialStereo`, assigned or not). The stereocentres
    come from the original entry, before the stereo marks are dropped.
 
 ARISE's own SMILES reader then reads each structure. Any it rejects are counted (reader
@@ -218,4 +218,10 @@ rules hold.
 
 ## Changes
 
-None yet.
+- **2026-12-10, before any full result.** The first full run (GitHub Actions run
+  48598026881) stopped while preparing the structures: `FindMolChiralCenters` also assigns
+  R/S labels, and RDKit's labeller gave up on one very large COCONUT entry ("more than
+  100000 nodes"). The stereocentre count now comes from `FindPotentialStereo` (tetrahedral
+  centres, assigned or not), which finds the same centres without labelling them. On the
+  dry-run structures (211 COCONUT, 14,172 held-out) the two counts agreed for every
+  molecule. No coverage number had been computed, so no hypothesis or rule changed.
