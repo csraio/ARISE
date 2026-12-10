@@ -233,3 +233,7 @@ rules hold.
   (20261211), after every other group, so every row reported before it is unchanged byte
   for byte (checked by comparing the two summaries). No hypothesis, rule or other stratum
   changed.
+- **2026-12-10, after the first full results.** Added the `gaps` step: it lists the
+  surroundings behind weak carbons (missing at radius 3 or less) with an example fragment
+  for each, and the share of weak carbons they account for. It is descriptive only and
+  judges no hypothesis.
