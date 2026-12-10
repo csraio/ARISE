@@ -191,13 +191,18 @@ started by hand (`gh workflow run coconut-coverage.yml`). The steps are:
     arise_table_coverage table_even.arst heldout.tsv heldout_even.tsv heldout_even_missing.tsv
     python -I scripts/build_coconut_coverage.py summary --set coconut-shipped=coconut_all.tsv \
         --set coconut-even=coconut_even.tsv --set heldout-even=heldout_even.tsv --out summary.tsv
+    python -I scripts/build_coconut_coverage.py gaps --missing coconut_all_missing.tsv \
+        --structures coconut.tsv --top 20 --out gaps_shipped.tsv
 
 The artifact `coconut-coverage` holds:
 - the prepared sets;
 - the per-molecule counts;
 - the missing surroundings;
 - the tables' sha256;
-- `summary.tsv`.
+- `summary.tsv` and `gaps_shipped.tsv`.
+
+The results are in `docs/results.md` ("COCONUT coverage"), and `summary.tsv`,
+`gaps_shipped.tsv` and the tables' sha256 are committed in `docs/data/coconut_coverage/`.
 
 Every file records its inputs in its header. The tools' behaviour is tested in
 `tests/predict/table_coverage_test.cpp`: the counts agree with the predictor and the sphere
