@@ -289,8 +289,9 @@ records were not sampled, so their bytes per row are assumed to be the same):
 | 10 records | 673 | 13,303 (39%) | 3.1 million | about 30 MB |
 | 20 records | 226 | 7,438 (22%) | 1.0 million | about 10 MB |
 
-**Not yet measured:** how long a snapshot takes to download from a GitHub release, which
-is the other half of the speed-up.
+**Not measured in the survey:** how long a snapshot takes to download from a GitHub
+release, which is the other half of the speed-up. It was measured once the release existed;
+see "Release and download" below.
 
 **Decision (the chemist, 2026-12-10).** Snapshots cover every formula with at least 2
 records in the extract: 4,787 formulas, 81% of its records. They are built by
@@ -298,4 +299,50 @@ records in the extract: 4,787 formulas, 81% of its records. They are built by
 published as release files. A GitHub release holds at most 1,000 files, so the answers are
 bundled into 256 tar files by the first two hex digits of sha256(formula), with a manifest
 naming each formula's tar file, rows, sha256, query time and URL.
+
+**Snapshot build (2026-12-10).** Workflow run 48489502968
+(`.github/workflows/build-pubchem-snapshots.yml`, commit `8d8c86a`) fetched PubChem's live
+formula search for all 4,787 chosen formulas in 4 parts side by side. It took 55 minutes in
+all: 48–53 minutes per part, plus 2 minutes of packing. The queries ran from 06:42 to
+07:35 UTC.
+- **Output:** 256 tar files (143.5 MB in all; 0.11–1.47 MB each, median 0.50 MB), plus a
+  1.1 MB manifest and `SHA256SUMS`. That is 258 files, inside a release's limit of 1,000.
+- **Rows:** 13,618,635 in all; median 842 per formula, largest 49,780.
+- **Checks on the downloaded artifact** (by hand, apart from the build's own checks):
+  - every checksum in `SHA256SUMS` matches;
+  - the manifest lists exactly the 4,787 chosen formulas, each once;
+  - every snapshot unpacks to the bytes and sha256 its manifest line records;
+  - every answer starts with PubChem's CSV header and has at least one row.
+- **Against the bulk file:** every formula has at least as many rows as `CID-Mass.gz` has
+  compounds (median 1 more, at most 93 more). The live search is newer than the bulk file.
+
+**Release and download (2026-12-10).** The 258 files are published as the release
+`pubchem-snapshots-2026-12-10`
+(https://github.com/csraio/ARISE/releases/tag/pubchem-snapshots-2026-12-10; release notes
+state the contents, query window, build run and PubChem's terms).
+- **Upload:** uploading all files at once hit GitHub's secondary rate limit, and GitHub
+  discarded the half-made release. Uploading one file at a time into a draft, 2 s apart,
+  succeeded with no retries. Each file's sha256 as GitHub records it matches the verified
+  artifact, for all 258 files.
+- **Download time:** each file was fetched 3 times without logging in, with
+  `curl -sS -L -o <file> -w '%{size_download} %{time_total}\n' <release URL>/<file>`, from the
+  chemist's computer (one network, one afternoon; another network will differ).
+  Every download matched the local copy byte for byte.
+
+  | File | Size | Times (s) |
+  |---|---|---|
+  | manifest | 1.12 MB | 1.22, 0.46, 0.58 |
+  | largest tar (`3d`) | 1.47 MB | 0.74, 0.56, 0.57 |
+  | median-size tar (`da`) | 0.50 MB | 0.50, 0.32, 0.32 |
+  | smallest tar (`22`) | 0.11 MB | 0.42, 0.25, 0.35 |
+
+  One tar file holds a formula's whole answer, so a covered formula needs one download of
+  0.25–0.74 s, against a median of 2.0 s (90th percentile 3.7 s) for the live search in the
+  survey above. The manifest is needed only to look up rows and checksums; the tar file's
+  name follows from sha256(formula) alone.
+- **Not usable from the web page as is:** neither `github.com`'s redirect nor the file
+  server it points to (`release-assets.githubusercontent.com`) sends an
+  `Access-Control-Allow-Origin` header (checked with `curl -I -L -H 'Origin: …'`), so a
+  browser page on another site may not read the files. The CLI and other programs can.
+  Serving snapshots to the web client needs another host; that choice is left for B2.
 
