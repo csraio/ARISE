@@ -92,6 +92,14 @@ jobs:
           --set heldout-even=coverage/heldout_even.tsv
           --out coverage/summary.tsv
 
+      - name: List the widest gaps behind weak carbons
+        run: >-
+          ~/.local/share/arise-reference/bin/python -I scripts/build_coconut_coverage.py gaps
+          --missing coverage/coconut_all_missing.tsv
+          --structures coverage/coconut.tsv
+          --top 20
+          --out coverage/gaps_shipped.tsv
+
       - name: Upload the measurement
         uses: actions/upload-artifact@v4
         with:

@@ -97,7 +97,7 @@ is cited (section 10).
    *unseen* structures (in neither source).
 5. **Descriptors.** Each structure gets three counts from RDKit: heavy atoms; rings
    (`CalcNumRings`, the smallest set of smallest rings); and stereocentres
-   (`FindMolChiralCenters` with unassigned centres included, non-legacy). The stereocentres
+   (tetrahedral centres from `FindPotentialStereo`, assigned or not). The stereocentres
    come from the original entry, before the stereo marks are dropped.
 
 ARISE's own SMILES reader then reads each structure. Any it rejects are counted (reader
@@ -135,7 +135,8 @@ natural-product chemists today.
   - ring count (0, 1, 2, 3, 4, 5, 6–7, 8–10, 11+);
   - stereocentres (0, 1–2, 3–5, 6–10, 11+);
   - heavy atoms (1–25, 26–40, 41–60, 61+);
-  - heavy atoms × stereocentres.
+  - heavy atoms × stereocentres;
+  - heavy atoms × rings (added after the first full results; see "Changes").
 
   The nmrshiftdb2 extract only holds molecules up to 25 heavy atoms, and larger molecules
   have more of everything. So the size-matched comparison (both sets at 1–25 heavy atoms)
@@ -190,13 +191,18 @@ started by hand (`gh workflow run coconut-coverage.yml`). The steps are:
     arise_table_coverage table_even.arst heldout.tsv heldout_even.tsv heldout_even_missing.tsv
     python -I scripts/build_coconut_coverage.py summary --set coconut-shipped=coconut_all.tsv \
         --set coconut-even=coconut_even.tsv --set heldout-even=heldout_even.tsv --out summary.tsv
+    python -I scripts/build_coconut_coverage.py gaps --missing coconut_all_missing.tsv \
+        --structures coconut.tsv --top 20 --out gaps_shipped.tsv
 
 The artifact `coconut-coverage` holds:
 - the prepared sets;
 - the per-molecule counts;
 - the missing surroundings;
 - the tables' sha256;
-- `summary.tsv`.
+- `summary.tsv` and `gaps_shipped.tsv`.
+
+The results are in `docs/results.md` ("COCONUT coverage"), and `summary.tsv`,
+`gaps_shipped.tsv` and the tables' sha256 are committed in `docs/data/coconut_coverage/`.
 
 Every file records its inputs in its header. The tools' behaviour is tested in
 `tests/predict/table_coverage_test.cpp`: the counts agree with the predictor and the sphere
@@ -218,4 +224,21 @@ rules hold.
 
 ## Changes
 
-None yet.
+- **2026-12-10, before any full result.** The first full run (GitHub Actions run
+  48598026881) stopped while preparing the structures: `FindMolChiralCenters` also assigns
+  R/S labels, and RDKit's labeller gave up on one very large COCONUT entry ("more than
+  100000 nodes"). The stereocentre count now comes from `FindPotentialStereo` (tetrahedral
+  centres, assigned or not), which finds the same centres without labelling them. On the
+  dry-run structures (211 COCONUT, 14,172 held-out) the two counts agreed for every
+  molecule. No coverage number had been computed, so no hypothesis or rule changed.
+- **2026-12-10, after the first full results (run 48600841018).** H2 states a rise with
+  ring count *within a heavy-atom stratum*, but the strata in section 6 split size only by
+  stereocentres, so the ring half of H2 could not be judged as stated. The heavy atoms ×
+  rings stratum was added to make it judgeable. Its resamples draw from their own seed
+  (20261211), after every other group, so every row reported before it is unchanged byte
+  for byte (checked by comparing the two summaries). No hypothesis, rule or other stratum
+  changed.
+- **2026-12-10, after the first full results.** Added the `gaps` step: it lists the
+  surroundings behind weak carbons (missing at radius 3 or less) with an example fragment
+  for each, and the share of weak carbons they account for. It is descriptive only and
+  judges no hypothesis.
