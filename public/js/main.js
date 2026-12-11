@@ -423,8 +423,8 @@ function candidateRow(candidate, rank) {
         view.append(svg);
         let mark = () => {};
         try {
-          const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          mark = drawStructure(SmilesDrawer, candidate.smiles, svg, dark ? "dark" : "light");
+          // The page is always black on white, so the drawing is too.
+          mark = drawStructure(SmilesDrawer, candidate.smiles, svg, "light");
         } catch {
           svg.remove();
         }
