@@ -25,6 +25,7 @@ They run only on request, in the release build:
 | nmrshiftdb2 13C extract | nmredata SD file, sha256 `831a31e7…720` (built 2026-11-21, RDKit 2025.09.3) | `tests/data/reference/nmrshiftdb2_13c_all.tsv` (header records the source) |
 | BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md` |
 | P2 tuning candidates | 114 records, 8 formulas (PR #43) | `tests/data/reference/nmrshiftdb2_pubchem_matches.tsv` and fixtures |
+| COCONUT 2.0 natural products | Zenodo record 13897048 v3 (2024-10), `coconut-10-2024.csv.zip`, MD5 `1d49f92a…7307` | downloaded by `.github/workflows/coconut-coverage.yml`; results in `docs/data/coconut_coverage/` |
 | P2b confirmation benchmark | 50 formulas, PubChem fetched 2026-12-07 by workflow run 47744531742 | `tests/data/benchmark/` |
 | PubChem formula survey | `CID-Mass.gz` MD5 `3b6e00ee…3efc` (125,074,497 compounds), live searches 2026-12-10, workflow run 48473040797 | `docs/data/pubchem_survey/` |
 | NMRexp | Zenodo 17296666, CSV MD5 `4e77af655abf917fdc9a07ff97ad6b55`; CC BY 4.0 | not committed; extracted and self-trained by workflow run 47758269096 |
@@ -346,3 +347,90 @@ state the contents, query window, build run and PubChem's terms).
   browser page on another site may not read the files. The CLI and other programs can.
   Serving snapshots to the web client needs another host; that choice is left for B2.
 
+## COCONUT coverage: where the 13C table is weak for natural products (2026-12-10)
+
+The method, the hypotheses and their decision rules were written down before any result
+(`docs/methods/coconut_coverage.md`); two additions made after the first results are
+listed in its "Changes" log. Run 48608312634 (`.github/workflows/coconut-coverage.yml` on
+branch `fix/coconut-stereo-count`, commit `a1ea097`, 27 minutes); its summary, gap list and
+the tables' sha256 are in `docs/data/coconut_coverage/`. An earlier run (48600841018) gave
+the same pre-stated rows byte for byte; the first attempt (48598026881) stopped before any
+result (see the method's "Changes").
+
+**Inputs.** COCONUT's 695,133 rows gave 472,526 distinct structures as ARISE sees them:
+- 4 unreadable by RDKit;
+- 15,403 out of ARISE's scope (charged, several fragments or radicals);
+- 207,200 stereoisomers or duplicates merged into another structure.
+
+ARISE read every structure. 6,654 are already in the nmrshiftdb2 extract and 5,708 among
+the NMRexp-labelled molecules; 460,071 unseen structures have carbons. The held-out
+comparison set (`heldout-even`) has 14,172 nmrshiftdb2 structures, all of 1–25 heavy atoms.
+
+**Measure.** A carbon is *weak* when the table matches its surroundings only out to 2 bonds
+or less, or not at all. On nmrshiftdb2 molecules such carbons were predicted with mean
+errors of 2.5 ppm (2 bonds) to 19 ppm (none), against 0.76 ppm at 4 bonds (P1 above).
+Shares are of carbons, with 95% bootstrap intervals over molecules.
+
+**Positive control.** For the COCONUT structures already in nmrshiftdb2, the shipped table
+matches 96.95% [96.60, 97.27] of carbons out to 4 bonds, and only 2.14% [1.91, 2.40] are
+weak: the measurement sees the coverage that is there.
+
+**H1, supported.** Natural products have more weak carbons than new molecules like the
+training data, measured with the same even-half table:
+
+| Unseen structures, even-half table | Molecules | Weak carbons, % [95% CI] |
+|---|---|---|
+| COCONUT, all sizes | 460,071 | 53.71 [53.60, 53.82] |
+| COCONUT, 1–25 heavy atoms | 142,200 | 55.23 [55.09, 55.37] |
+| nmrshiftdb2 held out (1–25 heavy atoms) | 14,172 | 41.08 [40.61, 41.52] |
+
+The intervals do not overlap, also at matched size: H1's rule is met.
+
+**H2, supported.** Within each heavy-atom stratum, the weak share rises with ring count
+and with stereocentre count (COCONUT, unseen, even-half table; lowest → highest bin):
+
+| Heavy atoms | Rings 0 | Most rings | Stereocentres 0 | 11+ stereocentres |
+|---|---|---|---|---|
+| 1–25 | 29.2 [28.7, 29.6] | 6–7: 77.9 [76.9, 78.9] | 42.3 [42.1, 42.4] | 86.5 [83.0, 90.2] |
+| 26–40 | 18.4 [17.9, 19.0] | 8–10: 82.3 [81.5, 83.0] | 42.5 [42.3, 42.6] | 82.3 [82.0, 82.6] |
+| 41–60 | 9.1 [8.9, 9.3] | 11+: 86.1 [85.3, 86.8] | 44.4 [43.3, 45.5] | 75.7 [75.4, 75.9] |
+| 61+ | 10.3 [10.2, 10.5] | 11+: 83.2 [82.9, 83.4] | 37.2 [34.3, 39.9] | 74.1 [73.9, 74.4] |
+
+(For 1–25 heavy atoms the "most rings" column shows 6–7 rings: the 8–10 bin has 83
+molecules, 95.0% [92.8, 96.9], and 11+ has one; for 26–40 heavy atoms, 11+ has 10 molecules,
+81.0% [70.1, 91.6].) Across consecutive bins the share rises
+in 28 of 32 ring steps and 14 of 16 stereocentre steps, and the end bins' intervals never
+overlap: H2's rule is met. The exceptions are dips with 1–2 stereocentres at 41+ heavy
+atoms (20.4% and 10.2% weak; 18,460 and 18,718 molecules) and small dips at 4–5 rings for
+41+ heavy atoms. Stereocentres stand for whatever comes with them; the codes do not see
+stereochemistry (method, section 8).
+
+**Two findings the hypotheses did not anticipate.**
+- **Rings alone do not explain it.** In the held-out nmrshiftdb2 set, the weak share hardly
+  changes with ring count (39.1–44.6% for 0–4 rings, 1–25 heavy atoms), while in COCONUT it
+  climbs from 29% to 78% over the same sizes. So rings themselves are not the problem: the
+  table lacks the ring systems natural products have.
+- **Ring-free natural products are covered better** than held-out molecules: 29.2%
+  [28.7, 29.6] weak against 42.2% [40.7, 43.6] for ring-free held-out molecules at 1–25
+  heavy atoms.
+
+**What users get.** With the shipped table (all of nmrshiftdb2, gaps filled from NMRexp),
+51.74% [51.64, 51.84] of carbons in unseen COCONUT structures are weak, and 98.1% of those
+molecules have at least one weak carbon. Training on all records instead of half lowers
+the weak share by only 2 points.
+
+**The gaps are a long tail.** Each weak carbon has one first missing surrounding (the code
+one bond wider than its match). The 20 most widespread account for 3.5% of the 6,744,408
+weak carbons, and all 1,672 weak gaps among the 2,000 most widespread missing surroundings
+for 23.0% (`gaps_shipped.tsv`, which shows each with an example fragment). No small set of
+additions would close them.
+
+**What this means (a stated limitation).** For natural products, and above all those with
+several rings or stereocentres, ARISE's 13C predictions rest on narrower matches than for
+the molecules it was trained on, so its ranking should be trusted less there. This is
+coverage, not accuracy: the error at each radius was measured on nmrshiftdb2 molecules,
+not natural products. It motivates two next steps:
+1. a natural-product benchmark with measured spectra, to measure accuracy and ranking
+   there directly;
+2. more natural-product training data: the long tail means broad spectra are needed, not
+   a few targeted additions.
