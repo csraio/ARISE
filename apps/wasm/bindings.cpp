@@ -13,6 +13,7 @@
 // so rank can use it without reading 30+ MB again for every ranking. Its failures still come
 // back as JSON error text. The caller frees the object with its delete() method.
 
+#include "arise/chem/molecule.hpp"
 #include "arise/core/error.hpp"
 #include "arise/core/result.hpp"
 #include "arise/pipeline/json.hpp"
@@ -167,6 +168,15 @@ std::string search_url(const val& formula) {
                    [](const std::string& url) { return arise::pipeline::url_json(url); });
 }
 
+std::string read_structure(const val& smiles) {
+    const auto text = string_of(smiles, "smiles");
+    if (!text.ok()) {
+        return arise::pipeline::to_json(text.error());
+    }
+    return json_of(arise::chem::parse_smiles(text.value()),
+                   [](const auto& molecule) { return arise::pipeline::structure_json(molecule); });
+}
+
 std::string group_names() {
     return arise::pipeline::groups_json();
 }
@@ -290,6 +300,7 @@ EMSCRIPTEN_BINDINGS(arise_engine) {
     emscripten::function("readShiftTable", &read_shift_table);
     emscripten::function("searchUrl", &search_url);
     emscripten::function("groupNames", &group_names);
+    emscripten::function("readStructure", &read_structure);
     emscripten::function("readSpectra", &read_spectra);
     emscripten::function("suggest", &suggest);
     emscripten::function("readProtons", &read_protons);

@@ -7,6 +7,7 @@
 // trailing zeros dropped (29.5, 170). Counts are whole numbers. Strings are UTF-8 with
 // '"', '\' and control characters escaped.
 
+#include "arise/chem/molecule.hpp"
 #include "arise/core/error.hpp"
 #include "arise/filter/groups.hpp"
 #include "arise/filter/proton_groups.hpp"
@@ -26,6 +27,11 @@ namespace arise::pipeline {
 
 /// {"error":{"code":"ParseError","message":"..."}} (core::to_string names the code).
 [[nodiscard]] std::string to_json(const core::Error& error);
+
+/// A molecule's graph, in its atom numbering (SMILES order): {"atoms":["C","C","N"],
+/// "bonds":[[0,1,1],[1,2,3]]}: each atom's element symbol (chem::symbol), and each bond as
+/// [first atom, second atom, order 1-3], in chem::Molecule::bonds() order.
+[[nodiscard]] std::string structure_json(const chem::Molecule& molecule);
 
 /// {"url":"..."}
 [[nodiscard]] std::string url_json(std::string_view url);

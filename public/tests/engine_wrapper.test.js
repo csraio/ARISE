@@ -35,6 +35,7 @@ test("wrapEngine passes every argument through in order", () => {
     suggest: (...args) => (calls.push(["suggest", args]), "[]"),
     rank: (...args) => (calls.push(["rank", args]), '{"candidates":[]}'),
     readProtons: (...args) => (calls.push(["readProtons", args]), "null"),
+    readStructure: (...args) => (calls.push(["readStructure", args]), '{"atoms":[],"bonds":[]}'),
   };
   const engine = wrapEngine(module);
   const spectra = { carbon: { format: "pasted", text: "1" }, dept135: null, dept90: null };
@@ -55,6 +56,7 @@ test("wrapEngine passes every argument through in order", () => {
     { candidates: [] },
   );
   assert.equal(engine.readProtons(spectra), null);
+  assert.deepEqual(engine.readStructure("S"), { atoms: [], bonds: [] });
   assert.deepEqual(calls, [
     ["searchUrl", ["F"]],
     ["groupNames", []],
@@ -62,6 +64,7 @@ test("wrapEngine passes every argument through in order", () => {
     ["suggest", [spectra, false]],
     ["rank", ["F", "csv", spectra, ["p"], ["a"], ["l"], true, null]],
     ["readProtons", [spectra]],
+    ["readStructure", ["S"]],
   ]);
 });
 

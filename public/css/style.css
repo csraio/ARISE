@@ -368,3 +368,37 @@ code {
 [hidden] {
   display: none !important;
 }
+
+table.pairing {
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+}
+
+table.pairing th,
+table.pairing td {
+  padding: 0.15rem 0.5rem;
+  text-align: right;
+}
+
+.pairing-view {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+svg.structure {
+  width: 260px;
+  height: 220px;
+}
+
+.atom-marks circle {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+table.pairing tbody tr:hover,
+table.pairing tbody tr:focus {
+  outline: 1px solid var(--accent);
+}

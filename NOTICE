@@ -22,3 +22,9 @@ Data in this repository from third parties keeps its own terms, recorded beside 
   (pubchem.ncbi.nlm.nih.gov), NCBI. So do the pubchem-snapshots-* release files (built by
   scripts/build_pubchem_snapshots.py) and docs/data/pubchem_survey/ (scripts/survey_pubchem.py).
 - data/solvent_peaks.tsv holds shift values from published tables, cited in data/README.md.
+
+Third-party code shipped with the web client:
+
+- public/vendor/smiles-drawer/smiles-drawer.min.mjs is SmilesDrawer 2.4.2 (MIT licence,
+  public/vendor/smiles-drawer/LICENSE.md), which bundles chroma-js (BSD licence, kept in the
+  file); see public/vendor/smiles-drawer/README.md.
