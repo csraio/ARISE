@@ -39,6 +39,13 @@ export function wrapEngine(module) {
     groupNames() {
       return parseAnswer(module.groupNames());
     },
+    /**
+     * A SMILES string as ARISE reads it: {atoms, bonds}, atoms as element symbols in ARISE's
+     * atom numbering, bonds as [first atom, second atom, order 1-3].
+     */
+    readStructure(smiles) {
+      return parseAnswer(module.readStructure(smiles));
+    },
     /** The 13C peaks with their possible DEPT types: [{shift, types}]. */
     readSpectra(spectra) {
       return parseAnswer(module.readSpectra(spectra));

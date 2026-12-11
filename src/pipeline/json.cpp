@@ -201,6 +201,19 @@ std::string groups_json() {
                  [](chem::Group group) { return json_string(chem::to_string(group)); });
 }
 
+std::string structure_json(const chem::Molecule& molecule) {
+    return "{\"atoms\":" +
+           array(molecule.atoms(),
+                 [](const chem::Atom& atom) { return json_string(chem::symbol(atom.element)); }) +
+           ",\"bonds\":" +
+           array(molecule.bonds(),
+                 [](const chem::Bond& bond) {
+                     return "[" + number(bond.first) + "," + number(bond.second) + "," +
+                            number(static_cast<int>(bond.order)) + "]";
+                 }) +
+           "}";
+}
+
 std::string url_json(std::string_view url) {
     return "{\"url\":" + json_string(url) + "}";
 }

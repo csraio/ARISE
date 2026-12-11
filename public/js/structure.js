@@ -1,7 +1,7 @@
 // A candidate's structure, drawn with SmilesDrawer (public/vendor/smiles-drawer), with marks on
 // atoms chosen by ARISE's atom numbers: an atom's number is its order in the SMILES, and
-// SmilesDrawer numbers its layout's atoms the same way (public/tests/structure.test.js checks
-// that on the benchmark search). SmilesDrawer's own highlighting picks atoms by SMILES atom
+// SmilesDrawer numbers its layout's atoms the same way, with the same bonds between them
+// (public/tests/structure.test.js checks both on the benchmark search). SmilesDrawer's own highlighting picks atoms by SMILES atom
 // class instead, so the marks are drawn here, at the layout's positions.
 //
 // SmilesDrawer is passed in (its module's default export), so the page and the Node tests
@@ -9,31 +9,45 @@
 
 const kSvgNamespace = "http://www.w3.org/2000/svg";
 
-/**
- * The elements of `smiles`'s atoms in SmilesDrawer's order, read without a layout (about 30
- * times faster than layoutAtoms; the layout keeps the order, as the chemist's trial found on
- * 165,346 benchmark candidates). Throws when SmilesDrawer cannot read the SMILES.
- */
-export function readAtoms(SmilesDrawer, smiles) {
-  const preprocessor = new SmilesDrawer.SvgDrawer({}).preprocessor;
-  preprocessor.initDraw(SmilesDrawer.Parser.parse(smiles), "light", true, []);
-  return preprocessor.graph.vertices.map((v) => v.value.element);
+const kBondOrders = { "-": 1, "=": 2, "#": 3 };
+
+// The graph of a SmilesDrawer preprocessor that has read a SMILES string, in the shape of the
+// engine's readStructure: atoms as element symbols, bonds as [first atom, second atom, order
+// 1-3] (any other SmilesDrawer bond type is passed on as its own symbol).
+function graphOf(preprocessor) {
+  return {
+    atoms: preprocessor.graph.vertices.map((v) => v.value.element),
+    bonds: preprocessor.graph.edges.map((e) => [
+      e.sourceId,
+      e.targetId,
+      kBondOrders[e.bondType] ?? e.bondType,
+    ]),
+  };
 }
 
 /**
- * The 2D layout of `smiles`, without drawing: one {element, x, y} per atom, in ARISE's atom
- * order. Throws when SmilesDrawer cannot read the SMILES.
+ * `smiles` as SmilesDrawer reads it, without a layout (about 30 times faster than
+ * layoutGraph): {atoms, bonds} in SmilesDrawer's numbering, shaped like the engine's
+ * readStructure. Throws when SmilesDrawer cannot read the SMILES.
  */
-export function layoutAtoms(SmilesDrawer, smiles) {
-  const drawer = new SmilesDrawer.SvgDrawer({});
-  const preprocessor = drawer.preprocessor;
+export function readGraph(SmilesDrawer, smiles) {
+  const preprocessor = new SmilesDrawer.SvgDrawer({}).preprocessor;
+  preprocessor.initDraw(SmilesDrawer.Parser.parse(smiles), "light", true, []);
+  return graphOf(preprocessor);
+}
+
+/**
+ * The graph SmilesDrawer draws for `smiles`, after its 2D layout: readGraph's {atoms, bonds}
+ * plus `positions`, one {x, y} per atom. Throws when SmilesDrawer cannot read the SMILES.
+ */
+export function layoutGraph(SmilesDrawer, smiles) {
+  const preprocessor = new SmilesDrawer.SvgDrawer({}).preprocessor;
   preprocessor.initDraw(SmilesDrawer.Parser.parse(smiles), "light", true, []);
   preprocessor.processGraph();
-  return preprocessor.graph.vertices.map((v) => ({
-    element: v.value.element,
-    x: v.position.x,
-    y: v.position.y,
-  }));
+  return {
+    ...graphOf(preprocessor),
+    positions: preprocessor.graph.vertices.map((v) => ({ x: v.position.x, y: v.position.y })),
+  };
 }
 
 /**

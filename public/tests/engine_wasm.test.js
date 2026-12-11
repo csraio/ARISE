@@ -111,12 +111,26 @@ test("the same call gives the same answer", () => {
   assert.deepEqual(rankBenchmark(), rankBenchmark());
 });
 
+test("readStructure lists each benchmark candidate's atoms and bonds by atom number", () => {
+  const candidates = rankBenchmark().candidates;
+  assert.ok(candidates.length > 0);
+  for (const { smiles } of candidates.slice(0, 50)) {
+    const { atoms, bonds } = engine.readStructure(smiles);
+    assert.ok(atoms.length > 0 && atoms.every((a) => typeof a === "string"), smiles);
+    for (const [first, second, order] of bonds) {
+      assert.ok(first < atoms.length && second < atoms.length && first !== second, smiles);
+      assert.ok([1, 2, 3].includes(order), smiles);
+    }
+  }
+});
+
 test("engine errors keep their code", () => {
   assertEngineError(() => engine.searchUrl("not a formula"), "ParseError");
   const bad = pastedSpectra(benchmark);
   bad.carbon = { format: "pasted", text: "29,5\n" };
   assertEngineError(() => engine.readSpectra(bad), "ParseError");
   assertEngineError(() => rankBenchmark({ present: ["ketone"], absent: ["ketone"] }), "InvalidArgument");
+  assertEngineError(() => engine.readStructure("(("), "ParseError");
 });
 
 test("values of the wrong kind are InvalidArgument, never a crash", () => {
@@ -140,6 +154,7 @@ test("values of the wrong kind are InvalidArgument, never a crash", () => {
   assertEngineError(() => rankBenchmark({ absent: [7] }), "InvalidArgument");
   assertEngineError(() => rankBenchmark({ pubchemCsv: null }), "InvalidArgument");
   assertEngineError(() => rankBenchmark({ useDept: 1 }), "InvalidArgument");
+  assertEngineError(() => engine.readStructure(42), "InvalidArgument");
   // The engine still answers after all of these.
   assert.ok(engine.groupNames().length > 0);
 });

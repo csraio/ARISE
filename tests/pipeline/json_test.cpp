@@ -4,6 +4,7 @@
 
 #include "arise/pipeline/json.hpp"
 
+#include "arise/chem/molecule.hpp"
 #include "arise/chem/perception.hpp"
 #include "arise/core/error.hpp"
 #include "arise/core/units.hpp"
@@ -338,6 +339,26 @@ TEST(PipelineJson, RankedCandidateWithAPrediction) {
                   R"("overlaps":0,"groups":[{"atoms":[0,3],"predicted":30.85,"radius":4,)"
                   R"("peak":1,"cost":0.063,"overlap":false},{"atoms":[1],"predicted":null,)"
                   R"("radius":-1,"peak":0,"cost":1,"overlap":true}]}}]})");
+}
+
+TEST(PipelineJson, StructureListsAtomsAndBondsInSmilesOrder) {
+    // PubChem's SMILES for acetonitrile (CID 6342, test_compounds.tsv) writes the methyl
+    // carbon, then the nitrile carbon, then nitrogen: a single bond 0-1 and a triple bond 1-2.
+    const auto molecule = arise::chem::parse_smiles(arise::test::compound_smiles("Acetonitrile"));
+    ASSERT_TRUE(molecule.ok());
+    EXPECT_EQ(arise::pipeline::structure_json(molecule.value()),
+              R"({"atoms":["C","C","N"],"bonds":[[0,1,1],[1,2,3]]})");
+}
+
+TEST(PipelineJson, StructureNamesExplicitHydrogenAtoms) {
+    // smiles_syntax_cases.tsv writes methane with explicit hydrogens, one hydrogen before the
+    // carbon and three after it: the hydrogens are atoms of the graph (0, 2, 3, 4), each
+    // single-bonded to carbon 1.
+    const auto molecule =
+        arise::chem::parse_smiles(arise::test::syntax_case("explicit hydrogen atoms on methane"));
+    ASSERT_TRUE(molecule.ok());
+    EXPECT_EQ(arise::pipeline::structure_json(molecule.value()),
+              R"({"atoms":["H","C","H","H","H"],"bonds":[[0,1,1],[1,2,1],[1,3,1],[1,4,1]]})");
 }
 
 TEST(PipelineJson, EmptyRanking) {
