@@ -1,0 +1,88 @@
+name: P4 HSQC ranking (by hand)
+
+# P4 part C: ranks BMRB's cases among their formula's PubChem candidates by 13C alone and by
+# 13C plus HSQC (method in docs/methods/p4_hsqc.md). Started by hand only: "Run workflow" on
+# GitHub (`gh workflow run p4-hsqc-ranking.yml`), or the label `run-p4-ranking` on a pull
+# request, so it never runs on an ordinary pull request push or blocks CI. Its report is
+# uploaded as an artifact and reaches main only through a normal pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_formulas:
+        description: "Only the first N BMRB formulas, counts only (0 = the real run)"
+        required: false
+        default: "0"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p4-hsqc-ranking
+  cancel-in-progress: false
+
+jobs:
+  ranking:
+    name: rank BMRB cases with 13C and HSQC
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-p4-ranking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the PubChem snapshot release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download pubchem-snapshots-2026-12-10 --repo "$GITHUB_REPOSITORY" --dir snap
+          ls snap | wc -l
+
+      - name: Check and unpack the snapshots
+        working-directory: snap
+        run: |
+          set -eu
+          sha256sum -c --quiet SHA256SUMS
+          mkdir gz csv
+          for tar in pubchem-snapshots-*.tar; do
+            tar -xf "$tar" -C gz
+          done
+          for gz in gz/*.csv.gz; do
+            name="$(basename "$gz" .gz)"
+            gunzip -c "$gz" > "csv/$name"
+          done
+          awk -F '\t' '!/^#/ { print $5 "  csv/" $1 ".csv" }' pubchem-snapshots-manifest.tsv \
+            > csv.sha256
+          sha256sum -c --quiet csv.sha256
+          echo "$(wc -l < csv.sha256) answers checked against the manifest"
+
+      - name: Build the tests (release)
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target arise_filter_tests
+
+      - name: Rank
+        env:
+          ARISE_SNAPSHOT_DIR: snap
+          ARISE_PART_C_OUT: report/cases.tsv
+          ARISE_PART_C_DRY_FORMULAS: ${{ inputs.dry_formulas || '0' }}
+        run: |
+          set -eu
+          mkdir report
+          {
+            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF."
+            build/release/tests/filter/arise_filter_tests --gtest_also_run_disabled_tests \
+              --gtest_filter='*HsqcRankingPartC*'
+          } > report/report.txt 2>&1 || status=$?
+          cat report/report.txt
+          exit "${status:-0}"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p4-hsqc-ranking
+          path: report/
+          if-no-files-found: error
+          retention-days: 30
