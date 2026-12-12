@@ -23,7 +23,7 @@ They run only on request, in the release build:
 | Data | Version | Where |
 |---|---|---|
 | nmrshiftdb2 13C extract | nmredata SD file, sha256 `831a31e7…720` (built 2026-11-21, RDKit 2025.09.3) | `tests/data/reference/nmrshiftdb2_13c_all.tsv` (header records the source) |
-| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md`; HSQC-vs-1D results in `docs/data/hsqc_offsets/` |
+| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md`; HSQC-vs-1D results in `docs/data/hsqc_offsets/`; P4 ranking per case in `docs/data/p4_ranking/` |
 | P2 tuning candidates | 114 records, 8 formulas (PR #43) | `tests/data/reference/nmrshiftdb2_pubchem_matches.tsv` and fixtures |
 | COCONUT 2.0 natural products | Zenodo record 13897048 v3 (2024-10), `coconut-10-2024.csv.zip`, MD5 `1d49f92a…7307` | downloaded by `.github/workflows/coconut-coverage.yml`; results in `docs/data/coconut_coverage/` |
 | P2b confirmation benchmark | 50 formulas, PubChem fetched 2026-12-07 by workflow run 47744531742 | `tests/data/benchmark/` |
@@ -520,3 +520,90 @@ Source: `ProtonShiftHoldout.PredictsTheOddIdsAndBeatsTheRadiusZeroBaseline`
 (`tests/predict/proton_holdout_test.cpp`; about 4 s in the release build):
 
     build/release/tests/predict/arise_predict_tests --gtest_filter='ProtonShiftHoldout.*'
+
+## P4 part C: ranking with 13C and HSQC together (2026-12-12)
+
+Method, hypotheses and every detail of the run fixed beforehand: `docs/methods/p4_hsqc.md`,
+part C (before the real run the report was run only in a mode that prints counts, never a
+rank). Workflow run 49026599493 (`.github/workflows/p4-hsqc-ranking.yml`, started by the
+`run-p4-ranking` label on PR #69, merge commit `6ba9713`; the report took 82 s). Candidates:
+the snapshot release `pubchem-snapshots-2026-12-10`, every file checked against its sha256.
+The report and every case's ranks are in `docs/data/p4_ranking/`.
+
+**Cases.** Of BMRB's 694 cases, 551 were ranked: 292 tuning (odd entries) and 259 held out
+(even entries). Not ranked: 131 whose formula has no snapshot, 6 without a 13C list, 6
+whose true structure is not among the cleaned candidates. The tables leave out the 1,299
+13C and 793 1H extract records that have a BMRB structure. 13C peaks carry no DEPT types.
+
+Every rank below is the true structure's worst-case rank among its formula's candidates,
+ordered by the carbon-fit tier, then the score. Shown as median / 90th percentile / worst;
+ranked first; in the top 10.
+
+**Tuning half (292 cases).** w and the variant are chosen here by the method's rule:
+
+| Ordering | B1 (no 13C offset) | B2 (13C offset fitted) |
+|---|---|---|
+| Tier alone | 712 / 3843 / 14099; 0; 4 | |
+| 13C alone | 28 / 291 / 3478; 29; 111 | |
+| HSQC alone | 21 / 271 / 3211; 39; 109 | 16 / 192 / 3208; 58; 131 |
+| 13C + 0.5 × HSQC | 21 / 209 / 3065; 40; 117 | 20 / 190 / 2426; 36; 123 |
+| 13C + 1 × HSQC | 21 / 183 / 3024; 42; 118 | 16 / 157 / 2149; 47; 123 |
+| 13C + 2 × HSQC | 20 / 197 / 3045; 44; 114 | **15 / 146 / 1982; 57; 132** |
+
+Chosen: **13C + 2 × HSQC, B2** (lowest median rank).
+
+**Held-out half (259 cases), scored once with that choice:**
+
+| Ordering | Median / p90 / worst | First | Top 10 |
+|---|---|---|---|
+| Tier alone (no prediction) | 552 / 3255 / 7872 | 0 | 6 |
+| 13C alone | 29 / 471 / 4891 | 25 | 97 |
+| HSQC alone, B2 | 15 / 260 / 4890 | 40 | 110 |
+| **13C + 2 × HSQC, B2** | **15 / 208 / 4890** | **35** | **110** |
+
+**Hypotheses.**
+- **C-H1** (13C plus HSQC beats 13C alone): **holds**. The median rank falls from 29 to 15, and
+  10 more cases are ranked first (35 against 25). Case by case: 158 better, 28 the same, 73
+  worse.
+- **C-H2** (the HSQC alone carries information of its own): **holds**. Case by case against the
+  tier alone: 258 better, 1 the same, 0 worse.
+
+A two-sided exact sign test on the paired counts (ties dropped) was not stated beforehand and
+is given only as a description: p = 2.3 × 10⁻⁸ for C-H1 and 4 × 10⁻⁷⁸ for C-H2.
+
+**Seen in the results, not tested by the method:**
+- **B2 (fitting one 13C offset per sample) helps at every w,** as `hsqc_offsets.md` led to
+  expect: BMRB's samples are mostly in D2O, where HSQC and 1D 13C coordinates differ by a
+  near-constant shift.
+- **w = 2 is the edge of the grid** the method fixed, so a larger weight might rank better.
+  Trying one now would tune on results already seen; it is left as a question for new data.
+- **On the held-out half, the HSQC alone ranks about as well as the combination:** the same
+  median and top 10, with 5 more ranked first. The combination has the shorter tail (90th
+  percentile 208 against 260).
+- **The worst cases barely move** (4,891 to 4,890): when 13C fails badly, the HSQC fails with it.
+
+**Secondary set: P2b with HSQC rebuilt from assignments** (217 of 894 records ranked; 628 have
+no 1H record, 49 lack a 1H shift on a carbon with hydrogens). Two-fold tables, 13C peaks
+without types, scored with the BMRB choice (13C + 2 × HSQC, B2):
+
+| Ordering | Median / p90 / worst | First | Top 10 |
+|---|---|---|---|
+| Tier alone | 917 / 3327 / 10062 | 0 | 2 |
+| 13C alone | 12 / 161 / 452 | 42 | 100 |
+| HSQC alone, B2 | 13 / 150 / 2308 | 43 | 97 |
+| 13C + 2 × HSQC, B2 | 9 / 120 / 1535 | 62 | 115 |
+
+Case by case, 13C alone → combined: 112 better, 30 the same, 75 worse (sign test, described
+only: p = 0.008). Rebuilt HSQC has none of the real gaps, so this is an upper bound. Its worst
+case gets worse (452 to 1535), and the per-record count of worse rankings is large in both
+sets. So the HSQC sometimes misleads, and its weight is not free.
+
+**Limits** (the method's): BMRB is mostly metabolites in D2O; only formulas with snapshots
+were scored; the 13C peaks carry no DEPT types, which a chemist with DEPT would add.
+
+Source: `CarbonFitReference.DISABLED_HsqcRankingPartC`
+(`tests/filter/carbon_fit_reference_test.cpp`); to rerun, start the workflow, or locally with
+the release unpacked:
+
+    ARISE_SNAPSHOT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
+      --gtest_also_run_disabled_tests --gtest_filter='*HsqcRankingPartC*'

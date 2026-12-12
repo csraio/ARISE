@@ -202,4 +202,6 @@ so the cases scored are not a random draw of organic structures.
 
 ## Changes
 
-None yet.
+- **Part C (2026-12-12), after the results:** nothing in the method changed. The results
+  section adds a two-sided exact sign test on the paired counts. It was not stated
+  beforehand, so it is given only as a description.
