@@ -1,7 +1,9 @@
 add_executable(arise_predict_tests
     assignment_test.cpp
     code_examples_test.cpp
+    hsqc_score_test.cpp
     nmrexp_labels_test.cpp
+    proton_holdout_test.cpp
     score_test.cpp
     self_training_test.cpp
     shift_holdout_test.cpp

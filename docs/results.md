@@ -23,7 +23,7 @@ They run only on request, in the release build:
 | Data | Version | Where |
 |---|---|---|
 | nmrshiftdb2 13C extract | nmredata SD file, sha256 `831a31e7…720` (built 2026-11-21, RDKit 2025.09.3) | `tests/data/reference/nmrshiftdb2_13c_all.tsv` (header records the source) |
-| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md` |
+| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md`; HSQC-vs-1D results in `docs/data/hsqc_offsets/` |
 | P2 tuning candidates | 114 records, 8 formulas (PR #43) | `tests/data/reference/nmrshiftdb2_pubchem_matches.tsv` and fixtures |
 | COCONUT 2.0 natural products | Zenodo record 13897048 v3 (2024-10), `coconut-10-2024.csv.zip`, MD5 `1d49f92a…7307` | downloaded by `.github/workflows/coconut-coverage.yml`; results in `docs/data/coconut_coverage/` |
 | P2b confirmation benchmark | 50 formulas, PubChem fetched 2026-12-07 by workflow run 47744531742 | `tests/data/benchmark/` |
@@ -434,3 +434,89 @@ not natural products. It motivates two next steps:
    there directly;
 2. more natural-product training data: the long tail means broad spectra are needed, not
    a few targeted additions.
+
+## P4: HSQC coordinates vs 1D peaks (2026-12-11)
+
+**How far an HSQC cross peak's coordinates lie from the same atoms' 1D 1H and 13C peaks**,
+in the same sample, matched by BMRB's own assignments (no shift is used to match). Data: the
+BMRB reference lists (built 2026-11-05; 694 samples, 4,798 cross peaks; 4,375 matched on the
+13C axis and 3,948 on the 1H axis). Method: `docs/methods/hsqc_offsets.md`. Descriptive: the
+headline numbers were first seen in an exploratory pass the same day, and the method was then
+fixed (it says so). 95% intervals are a bootstrap over samples (seed 20261211, 2,000
+resamples).
+
+**|HSQC − 1D|, all matched cross peaks:**
+
+| Axis | Median | 90th pct | 95th pct | Within | Within | Gross |
+|---|---|---|---|---|---|---|
+| 13C | 0.085 [0.074, 0.096] | 0.454 [0.423, 0.505] | 0.579 [0.531, 0.852] | 0.1 ppm: 54.7% | 0.5 ppm: 92.0% | > 5 ppm: 0.8% |
+| 1H | 0.006 [0.005, 0.007] | 0.078 [0.054, 0.100] | 0.180 [0.132, 0.244] | 0.01 ppm: 59.8% | 0.1 ppm: 91.8% | > 0.5 ppm: 1.5% |
+
+**Much of the 13C gap is one constant shift per sample.** Per sample (at least 3 gaps within
+the gross limits), the constant shift is the median of its signed gaps:
+
+| Axis | Samples | Typical constant shift, median [90th pct] | Signed median (HSQC − 1D) | Left after removing it: median [90th pct] |
+|---|---|---|---|---|
+| 13C | 559 | 0.089 [0.372] | −0.046 [−0.060, −0.033] | 0.031 [0.197] |
+| 1H | 541 | 0.004 [0.027] | +0.0015 [+0.0010, +0.0025] | 0.002 [0.042] |
+
+The residual is biased low for samples with few peaks (the method's limitation 3).
+
+**By solvent (13C):** the CDCl3 samples, the closest here to typical organic work, have about
+twice the gap of the D2O samples.
+
+| Solvent | Samples | Median gap | 90th pct | Typical constant shift | Left after removing it (median) |
+|---|---|---|---|---|---|
+| D2O | 461 | 0.057 [0.050, 0.067] | 0.398 | 0.066 | 0.019 |
+| CDCl3 | 135 | 0.162 [0.135, 0.200] | 0.520 | 0.139 | 0.065 |
+| other | 82 | 0.091 [0.070, 0.123] | 0.488 | 0.073 | 0.044 |
+
+On the 1H axis the solvents differ little (median gap 0.004–0.007 ppm).
+
+**What this means for P4.** HSQC pairing should allow roughly 0.5 ppm on the 13C axis and
+0.1–0.2 ppm on the 1H axis to keep about 90–95% of real cross peaks. Estimating one constant
+13C shift per sample would cut the typical 13C gap by about two thirds (0.085 → 0.031 ppm);
+whether that improves ranking is for P4 to measure. Limits: mostly metabolites in D2O, and
+the lists cannot say why a gap arises (`docs/methods/hsqc_offsets.md`, section 6).
+
+Source: `scripts/measure_hsqc_offsets.py`, all values in `docs/data/hsqc_offsets/summary.tsv`
+(152 rows, every group and statistic with its interval). Reproduce with the commands in the
+method's section 7 (about a minute, standard-library Python).
+
+## P4 part A: the 1H shift table (2026-12-11)
+
+**The 13C table machinery, trained on assigned 1H shifts** (each carbon labelled with the
+mean 1H shift of its hydrogens; `tests/data/reference/nmrshiftdb2_1h_all.tsv`, 12,720
+records). Method and hypotheses fixed beforehand: `docs/methods/p4_hsqc.md`, part A. Trained
+on the even-ID records (6,408), tested on the odd-ID records whose structure no even-ID
+record shares (6,134; 178 left out).
+
+| | Carbons predicted | MAE (ppm) | Median | 90th pct |
+|---|---|---|---|---|
+| Table, defaults (radius 4, min molecules 1) | 32,643 / 32,656 | 0.260 | 0.115 | 0.668 |
+| Baseline: radius 0 only | 32,643 / 32,656 | 0.785 | 0.62 | 1.84 |
+
+The defaults are the method's rule applied to the grid (radius 3–8 × minimum molecules 1–3):
+radius 3 was 0.263 ppm and radius 5–8 within 0.0002 ppm of radius 4. Requiring 2 or 3
+molecules raised the MAE to 0.291 and 0.309 ppm, as for 13C.
+
+**By widest matched radius** (part B's expected 1H errors):
+
+| Radius | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Carbons | 1,078 | 6,571 | 8,688 | 6,585 | 9,721 |
+| MAE (ppm) | 1.055 | 0.497 | 0.240 | 0.170 | 0.090 |
+
+**Hypotheses.** A-H1 (the table beats the radius-0 baseline): holds, 0.260 vs 0.785 ppm.
+A-H2 (the error falls with each wider radius): holds.
+
+**Size.** Built from all 12,720 records up to radius 4: 1,943,992 bytes. With the shipped
+13C table (32,165,812 bytes) that is 34.1 MB, within the 40 MB download budget.
+
+Limits (the method's A6): half the records train; the extract mixes solvents; a carbon's
+label is the mean over its hydrogens.
+
+Source: `ProtonShiftHoldout.PredictsTheOddIdsAndBeatsTheRadiusZeroBaseline`
+(`tests/predict/proton_holdout_test.cpp`; about 4 s in the release build):
+
+    build/release/tests/predict/arise_predict_tests --gtest_filter='ProtonShiftHoldout.*'
