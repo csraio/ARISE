@@ -58,8 +58,10 @@ Choice choose_defaults(const std::vector<const Record*>& tests,
     double lowest = INFINITY;
     for (int radius = 3; radius <= kTableRadius; ++radius) {
         for (const std::uint32_t min_molecules : {1U, 2U, 3U}) {
-            const arise::predict::PredictOptions options{.max_radius = radius,
-                                                         .min_molecules = min_molecules};
+            const arise::predict::PredictOptions options{
+                .max_radius = radius,
+                .min_molecules = min_molecules,
+            };
             grid.push_back({.options = options, .accuracy = measure(tests, table, options)});
             lowest = std::min(lowest, grid.back().accuracy.mae);
         }
@@ -71,6 +73,66 @@ Choice choose_defaults(const std::vector<const Record*>& tests,
         }
     }
     return grid.front();
+}
+
+void report_choice(const Choice& chosen) {
+    const auto& a = chosen.accuracy;
+    std::cout << "[ 1H holdout ] defaults by the method's rule: radius "
+              << chosen.options.max_radius << ", min molecules " << chosen.options.min_molecules
+              << "; predicted " << a.predicted << "/" << a.carbons << ", MAE " << a.mae
+              << ", median " << a.median << ", p90 " << a.p90 << " ppm; by widest matched radius:";
+    for (std::size_t radius = 0; radius < a.by_radius.size(); ++radius) {
+        std::cout << " " << radius << ": " << a.by_radius[radius].size() << " carbons, MAE "
+                  << mean_of(a.by_radius[radius]) << ";";
+    }
+    std::cout << "\n";
+}
+
+// Prints the radius-0 baseline and whether the method's two hypotheses hold.
+void report_hypotheses(const Accuracy& a, const Accuracy& baseline) {
+    std::cout << "[ 1H holdout ] radius-0 baseline: predicted " << baseline.predicted << "/"
+              << baseline.carbons << ", MAE " << baseline.mae << ", median " << baseline.median
+              << ", p90 " << baseline.p90 << " ppm\n";
+    bool falls = true;
+    for (std::size_t radius = 1; radius < a.by_radius.size(); ++radius) {
+        falls = falls && mean_of(a.by_radius[radius]) < mean_of(a.by_radius[radius - 1]);
+    }
+    std::cout << "[ 1H holdout ] A-H1 (defaults beat the baseline): "
+              << (a.mae < baseline.mae ? "holds" : "does not hold")
+              << "; A-H2 (MAE falls with each wider radius): "
+              << (falls ? "holds" : "does not hold") << "\n";
+}
+
+// Checks the error by widest matched radius against the measurement.
+void check_by_radius(const Accuracy& a) {
+    ASSERT_EQ(a.by_radius.size(), kMeasuredMaeByRadius.size());
+    for (std::size_t radius = 0; radius < kMeasuredMaeByRadius.size(); ++radius) {
+        EXPECT_NEAR(mean_of(a.by_radius[radius]), kMeasuredMaeByRadius[radius], 0.0001)
+            << "radius " << radius;
+    }
+}
+
+// Checks the choice and its accuracy against the measurement.
+void check_measured(const Choice& chosen, const Accuracy& baseline) {
+    const auto& a = chosen.accuracy;
+    EXPECT_EQ(chosen.options.max_radius, kMeasuredRadius);
+    EXPECT_EQ(chosen.options.min_molecules, kMeasuredMinMolecules);
+    EXPECT_GE(a.predicted, kMeasuredPredicted);
+    EXPECT_LE(a.mae, kMeasuredMae + 0.0001);
+    EXPECT_LT(a.mae, baseline.mae);
+    check_by_radius(a);
+}
+
+// Prints the size of the table the page would ship: all records, up to `radius`.
+void report_shipped_size(const std::vector<Record>& records, int radius) {
+    std::vector<arise::predict::ShiftExample> all;
+    all.reserve(records.size());
+    for (const auto& record : records) {
+        all.push_back({.molecule = &record.molecule, .shifts = record.shifts});
+    }
+    const auto shipped = arise::predict::ShiftTable::build(all, radius);
+    std::cout << "[ 1H holdout ] table from all " << all.size() << " records, radius " << radius
+              << ": " << shipped.write().size() << " bytes\n";
 }
 
 TEST(ProtonShiftHoldout, PredictsTheOddIdsAndBeatsTheRadiusZeroBaseline) {
@@ -85,52 +147,14 @@ TEST(ProtonShiftHoldout, PredictsTheOddIdsAndBeatsTheRadiusZeroBaseline) {
               << training.size() << ", test " << tests.size() << " (" << overlapping
               << " odd-ID records left out: structure also among the even IDs)\n";
     print_grid("1H", tests, table, kTableRadius);
+    EXPECT_GT(tests.size(), 4000U);
 
     const auto chosen = choose_defaults(tests, table);
-    const auto& a = chosen.accuracy;
-    std::cout << "[ 1H holdout ] defaults by the method's rule: radius "
-              << chosen.options.max_radius << ", min molecules " << chosen.options.min_molecules
-              << "; predicted " << a.predicted << "/" << a.carbons << ", MAE " << a.mae
-              << ", median " << a.median << ", p90 " << a.p90 << " ppm; by widest matched radius:";
-    for (std::size_t radius = 0; radius < a.by_radius.size(); ++radius) {
-        std::cout << " " << radius << ": " << a.by_radius[radius].size() << " carbons, MAE "
-                  << mean_of(a.by_radius[radius]) << ";";
-    }
-    std::cout << "\n";
-
+    report_choice(chosen);
     const auto baseline = measure(tests, table, {.max_radius = 0, .min_molecules = 1});
-    std::cout << "[ 1H holdout ] radius-0 baseline: predicted " << baseline.predicted << "/"
-              << baseline.carbons << ", MAE " << baseline.mae << ", median " << baseline.median
-              << ", p90 " << baseline.p90 << " ppm\n";
-    bool falls = true;
-    for (std::size_t radius = 1; radius < a.by_radius.size(); ++radius) {
-        falls = falls && mean_of(a.by_radius[radius]) < mean_of(a.by_radius[radius - 1]);
-    }
-    std::cout << "[ 1H holdout ] A-H1 (defaults beat the baseline): "
-              << (a.mae < baseline.mae ? "holds" : "does not hold")
-              << "; A-H2 (MAE falls with each wider radius): "
-              << (falls ? "holds" : "does not hold") << "\n";
-
-    EXPECT_GT(tests.size(), 4000U);
-    EXPECT_EQ(chosen.options.max_radius, kMeasuredRadius);
-    EXPECT_EQ(chosen.options.min_molecules, kMeasuredMinMolecules);
-    EXPECT_GE(a.predicted, kMeasuredPredicted);
-    EXPECT_LE(a.mae, kMeasuredMae + 0.0001);
-    ASSERT_EQ(a.by_radius.size(), kMeasuredMaeByRadius.size());
-    for (std::size_t radius = 0; radius < kMeasuredMaeByRadius.size(); ++radius) {
-        EXPECT_NEAR(mean_of(a.by_radius[radius]), kMeasuredMaeByRadius[radius], 0.0001)
-            << "radius " << radius;
-    }
-    EXPECT_LT(a.mae, baseline.mae);
-
-    // The size of the table the page would ship: all records, up to the chosen radius.
-    std::vector<arise::predict::ShiftExample> all;
-    for (const auto& record : records) {
-        all.push_back({.molecule = &record.molecule, .shifts = record.shifts});
-    }
-    const auto shipped = arise::predict::ShiftTable::build(all, chosen.options.max_radius);
-    std::cout << "[ 1H holdout ] table from all " << all.size() << " records, radius "
-              << chosen.options.max_radius << ": " << shipped.write().size() << " bytes\n";
+    report_hypotheses(chosen.accuracy, baseline);
+    check_measured(chosen, baseline);
+    report_shipped_size(records, chosen.options.max_radius);
 }
 
 }  // namespace
