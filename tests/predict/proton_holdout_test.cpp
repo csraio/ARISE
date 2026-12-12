@@ -6,6 +6,7 @@
 // the defaults that grid's rule picks, the error by widest matched radius at those defaults,
 // and the radius-0 baseline, with the method's two hypotheses.
 
+#include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/shift_table.hpp"
 #include "holdout_support.hpp"
 #include "reference_fixtures.hpp"
@@ -123,6 +124,19 @@ void check_measured(const Choice& chosen, const Accuracy& baseline) {
     check_by_radius(a);
 }
 
+// The HSQC score's expected 1H errors and 1H lookup are these measurements.
+void check_hsqc_defaults() {
+    const arise::predict::HsqcScoreOptions hsqc;
+    EXPECT_EQ(hsqc.proton_predict.max_radius, kMeasuredRadius);
+    EXPECT_EQ(hsqc.proton_predict.min_molecules, kMeasuredMinMolecules);
+    ASSERT_EQ(hsqc.proton_expected_error.size(), kMeasuredMaeByRadius.size());
+    for (std::size_t radius = 0; radius < kMeasuredMaeByRadius.size(); ++radius) {
+        EXPECT_NEAR(hsqc.proton_expected_error[radius].value(), kMeasuredMaeByRadius[radius],
+                    0.0001)
+            << "radius " << radius;
+    }
+}
+
 // Prints the size of the table the page would ship: all records, up to `radius`.
 void report_shipped_size(const std::vector<Record>& records, int radius) {
     std::vector<arise::predict::ShiftExample> all;
@@ -154,6 +168,7 @@ TEST(ProtonShiftHoldout, PredictsTheOddIdsAndBeatsTheRadiusZeroBaseline) {
     const auto baseline = measure(tests, table, {.max_radius = 0, .min_molecules = 1});
     report_hypotheses(chosen.accuracy, baseline);
     check_measured(chosen, baseline);
+    check_hsqc_defaults();
     report_shipped_size(records, chosen.options.max_radius);
 }
 
