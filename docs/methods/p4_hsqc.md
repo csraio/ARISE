@@ -134,14 +134,71 @@ candidates, ordered by tier then score: median, 90th percentile, worst, ranked f
 - **C-H2.** HSQC alone (no 13C) ranks better than no prediction at all, so it carries
   information of its own.
 
+**Details fixed on 2026-12-12, before any part C result.** The points above left these
+open; they were settled while building the report, before it had run on any case.
+- **Tables for BMRB.** One 13C table and one 1H table, each trained with the defaults on
+  every extract record whose structure is not the structure of any BMRB case. A
+  structure is compared by `structure_of`, the sorted sphere codes of all its atoms at full
+  radius, as P2 and P2b compare them. The number of records left out is reported.
+- **Candidates.** The formula's snapshot answer, cleaned as the web page cleans it
+  (`io::import_pubchem_csv`) and read by ARISE's SMILES reader. A case's formula is its
+  structure's Hill formula.
+- **The true structure** is every candidate with the case's structure. A case where no
+  candidate has it is dropped and counted. Candidates that share a structure get the same
+  predictions, so the worst-case rank counts them as ties.
+- **13C peaks.** Every peak of the case's 13C list, with every carbon type possible (no
+  DEPT): most BMRB cases have no DEPT list, and without types the comparison shows what the
+  HSQC adds. Cases without a 13C list or without an HSQC list are dropped and counted.
+- **HSQC peaks.** Every row of the case's HSQC list, as listed. No assignment is used.
+- **Tuning half.** An entry's number is the digits of its BMRB ID (`bmse000123` is 123).
+  The six choices (w of 0.5, 1 or 2; B1 or B2) are compared by median rank, then more
+  ranked first, then B1 before B2, then the smaller w.
+- **Reported on the held-out half:**
+  - the carbon-fit tier alone (no prediction);
+  - 13C alone;
+  - the HSQC alone (with the chosen variant);
+  - 13C plus HSQC with the chosen w and variant.
+
+  Each is ordered by tier, then score. For C-H1 and C-H2, the paired count of cases ranked
+  better, the same and worse is also given.
+- **Secondary set.**
+  - **Records:** P2b records that have a 1H extract record of the same ID, in which every
+    carbon carrying hydrogen has a 1H shift.
+  - **HSQC:** one cross peak per distinct (1H, 13C) pair of those carbons.
+  - **Tables:** both nuclei two-fold by ID parity. A record is dropped if its structure is
+    in either of its scoring tables' training half.
+  - **Scoring:** the same 13C peaks without types, with the w and variant chosen on the
+    BMRB tuning half.
+- **Where it runs.** On GitHub Actions: a hand-started workflow downloads the snapshot
+  release, checks every file against `SHA256SUMS`, unpacks the answers, and runs the
+  report test.
+
 **Limitations known now.** BMRB's samples are mostly metabolites in D2O
 (`hsqc_offsets.md`), and the PubChem snapshots cover only formulas with at least two records,
 so the cases scored are not a random draw of organic structures.
 
 ## Reproducing
 
-Part A: the hold-out test `ProtonShiftHoldout` in the release build (see
-`docs/results.md` for the command and the results). Parts B and C: added with their PRs.
+- **Part A:** the hold-out test `ProtonShiftHoldout` in the release build (see
+  `docs/results.md` for the command and the results).
+- **Part B:** the tests `ScoreHsqc.*` (`tests/predict/hsqc_score_test.cpp`).
+- **Part C:** the report `CarbonFitReference.DISABLED_HsqcRankingPartC`
+  (`tests/filter/carbon_fit_reference_test.cpp`), run by the hand-started workflow
+  `.github/workflows/p4-hsqc-ranking.yml`. The workflow:
+  1. downloads the snapshot release and checks every file against `SHA256SUMS`;
+  2. checks every unpacked answer against the manifest's sha256;
+  3. runs the report and uploads it with every case's ranks.
+
+  Locally, with the release unpacked into `<dir>` (`pubchem-snapshots-manifest.tsv` and
+  `csv/<formula>.csv`):
+
+      ARISE_SNAPSHOT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
+        --gtest_also_run_disabled_tests --gtest_filter='*HsqcRankingPartC*'
+
+  Before the real run, the report was run only in its dry mode (`ARISE_PART_C_DRY_FORMULAS`),
+  on the first 3 BMRB formulas and on the whole secondary set. That mode prints only how many
+  cases were ranked or left out, never a rank, so the method was settled without seeing any
+  part C result.
 
 ## Changes
 
