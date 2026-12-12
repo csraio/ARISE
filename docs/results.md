@@ -482,3 +482,41 @@ the lists cannot say why a gap arises (`docs/methods/hsqc_offsets.md`, section 6
 Source: `scripts/measure_hsqc_offsets.py`, all values in `docs/data/hsqc_offsets/summary.tsv`
 (152 rows, every group and statistic with its interval). Reproduce with the commands in the
 method's section 7 (about a minute, standard-library Python).
+
+## P4 part A: the 1H shift table (2026-12-11)
+
+**The 13C table machinery, trained on assigned 1H shifts** (each carbon labelled with the
+mean 1H shift of its hydrogens; `tests/data/reference/nmrshiftdb2_1h_all.tsv`, 12,720
+records). Method and hypotheses fixed beforehand: `docs/methods/p4_hsqc.md`, part A. Trained
+on the even-ID records (6,408), tested on the odd-ID records whose structure no even-ID
+record shares (6,134; 178 left out).
+
+| | Carbons predicted | MAE (ppm) | Median | 90th pct |
+|---|---|---|---|---|
+| Table, defaults (radius 4, min molecules 1) | 32,643 / 32,656 | 0.260 | 0.115 | 0.668 |
+| Baseline: radius 0 only | 32,643 / 32,656 | 0.785 | 0.62 | 1.84 |
+
+The defaults are the method's rule applied to the grid (radius 3–8 × minimum molecules 1–3):
+radius 3 was 0.263 ppm and radius 5–8 within 0.0002 ppm of radius 4. Requiring 2 or 3
+molecules raised the MAE to 0.291 and 0.309 ppm, as for 13C.
+
+**By widest matched radius** (part B's expected 1H errors):
+
+| Radius | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Carbons | 1,078 | 6,571 | 8,688 | 6,585 | 9,721 |
+| MAE (ppm) | 1.055 | 0.497 | 0.240 | 0.170 | 0.090 |
+
+**Hypotheses.** A-H1 (the table beats the radius-0 baseline): holds, 0.260 vs 0.785 ppm.
+A-H2 (the error falls with each wider radius): holds.
+
+**Size.** Built from all 12,720 records up to radius 4: 1,943,992 bytes. With the shipped
+13C table (32,165,812 bytes) that is 34.1 MB, within the 40 MB download budget.
+
+Limits (the method's A6): half the records train; the extract mixes solvents; a carbon's
+label is the mean over its hydrogens.
+
+Source: `ProtonShiftHoldout.PredictsTheOddIdsAndBeatsTheRadiusZeroBaseline`
+(`tests/predict/proton_holdout_test.cpp`; about 4 s in the release build):
+
+    build/release/tests/predict/arise_predict_tests --gtest_filter='ProtonShiftHoldout.*'

@@ -1,0 +1,148 @@
+# Method: P4, a 1H shift table and HSQC scoring
+
+Status: written on 2026-12-11, **before any P4 result was seen**: no 1H table had been built
+and no HSQC score computed. The one measurement that came first, how far HSQC coordinates lie
+from 1D peaks (`docs/methods/hsqc_offsets.md`), informs the choices below and is named where
+it does. Results go to `docs/results.md` as each part runs; any change to this method after a
+result is seen is listed under "Changes" at the end, with its reason.
+
+P4 has three parts, each its own PR: **A**, the 1H shift table and its hold-out accuracy;
+**B**, scoring a candidate against an HSQC; **C**, ranking with 13C and HSQC together.
+This file fixes all three now, so that B and C cannot be tuned to the results of A or B.
+
+## Part A: the 1H shift table
+
+### A1. Question
+
+> How accurately does ARISE's shift table, trained on assigned 1H shifts, predict the 1H
+> shift of the hydrogens on each carbon of molecules it has not seen?
+
+The HSQC score (part B) needs a predicted 1H shift for each carbon carrying hydrogen, and an
+expected error for it, as the 13C score has (P1).
+
+### A2. Data
+
+`tests/data/reference/nmrshiftdb2_1h_all.tsv` (built 2026-11-22 by
+`scripts/build_reference_sets.py` from the nmrshiftdb2 nmredata file, sha256 `831a31e7…720`):
+12,720 records with an assigned 1H spectrum. For each carbon it holds the mean shift of the
+hydrogens on that carbon, or nothing when none is assigned. Only hydrogens on carbon are
+kept, which is what an HSQC shows. Licence: the nmrshiftdb2 Database License, as for 13C.
+
+### A3. The table and the prediction
+
+Exactly the 13C machinery (`predict::ShiftTable`, `predict::predict_carbon_shifts`; P1),
+trained on the 1H labels instead of the 13C ones: each carbon is described by its
+surroundings (`chem::sphere_codes`, radius 0 to 4), the table stores per surrounding the
+median of the training molecules' values, and a carbon is predicted from its widest
+surrounding the table holds. No new format and no chemistry is written in.
+
+A carbon whose hydrogens show several peaks (for example the two hydrogens of a CH2 in a
+ring) has their mean as its label (the extract's rule). So the table predicts one 1H value
+per carbon; part B allows a CH2 two cross peaks around it.
+
+### A4. Split and measures
+
+As P1 (`tests/predict/shift_holdout_test.cpp`): the table is trained on the even-ID records;
+it predicts every carbon with a label in the odd-ID records whose structure no even-ID record
+shares. Reported:
+- carbons predicted, of those with a label (coverage);
+- mean absolute error (MAE), median and 90th percentile of the absolute error;
+- the same per widest matched radius, the numbers part B uses as expected errors;
+- the grid of widest radius 3 to 8 and minimum molecules 1 to 3, as P1 reports.
+
+**Baseline.** The same table restricted to radius 0 (a carbon's own description alone:
+element, hydrogens, neighbours, smallest ring). It is the simplest prediction the data
+allow, so the table must beat it to be worth using.
+
+**Defaults, fixed by rule.** The widest radius and minimum molecule count are the grid's
+pair with the lowest MAE; a pair within 0.002 ppm of the lowest MAE with a smaller radius,
+then a smaller minimum, is preferred (a smaller table, fewer rare matches). The shipped 1H
+table is built from all records with those defaults.
+
+### A5. Hypotheses, stated before the results
+
+- **A-H1.** At the defaults, the table's hold-out MAE is lower than the radius-0 baseline's.
+- **A-H2.** The MAE falls as the widest matched radius rises, as it does for 13C (P1).
+
+No published 1H figure is used as a bar: none was checked against this extract and split.
+
+### A6. Limitations
+
+- Half the 12,720 records train the hold-out table (P1 had 2.4 times as many 13C records),
+  so the 1H table sees fewer surroundings and falls back to narrower ones more often.
+- 1H shifts depend on solvent more than 13C shifts; the extract mixes solvents, so part of
+  the error is solvent, not structure.
+- The label is the mean over a carbon's hydrogens; where they differ, the error measured is
+  against that mean.
+
+## Part B: scoring a candidate against an HSQC
+
+Fixed now; built and tested in its own PR.
+
+**Predicted cross peaks.** Carbons are grouped as for the 13C score
+(`chem::nmr_equivalence(...).most`). Every group whose carbons carry hydrogens gives one
+predicted cross peak: the median 13C prediction (13C table) and the median 1H prediction
+(1H table) of its carbons, each with its widest matched radius. A group of carbons with two
+hydrogens each (CH2) gets a second, optional slot, so it can explain two cross peaks.
+
+**The cost of pairing an observed cross peak with a predicted one** is
+`min(cap, sqrt(z13C² + z1H²))`, where each z is the error on that axis divided by the
+expected error of a prediction at that radius (13C: P1's per-radius MAE, as the 13C score
+uses; 1H: part A's). An axis without a prediction counts z = 1 (unknown: neither helps nor
+sinks). `cap` is the 13C score's, 12.
+
+**Pairing.** Observed cross peaks and predicted slots are paired one-to-one by smallest
+total cost (`predict::min_cost_assignment`). An unused optional slot costs nothing. A group
+left without a cross peak goes to the cross peak where it costs least (an overlap, as the
+13C score does). A cross peak left over is unexplained and costs `cap`. A missing cross peak
+never counts against a candidate beyond that: a group may always overlap.
+
+**The HSQC score** is the total cost divided by the larger of the number of observed cross
+peaks and the number of groups with hydrogens. Lower is better; it only orders candidates.
+
+**A per-sample 13C shift (variant B2).** `hsqc_offsets.md` found that much of the gap
+between HSQC and 1D 13C coordinates is one constant shift per sample. Variant B2 first
+shifts all observed 13C coordinates by the median of (observed − predicted) over the first
+pairing's pairs, then pairs again. B1 (no shift) is the default unless part C shows B2
+ranks better.
+
+## Part C: ranking with 13C and HSQC together
+
+**Evaluation sets, fixed now.**
+- **Primary: BMRB.** The BMRB reference cases (`tests/data/reference/bmrb_cases.tsv`) whose
+  structure's formula has a candidate list in the PubChem snapshot release
+  (`pubchem-snapshots-2026-12-10`), using the cases' own 13C list and HSQC list. Cases whose
+  structure appears in the nmrshiftdb2 extract are scored with tables that leave that
+  structure out, or dropped if that is impractical (the count is reported either way).
+  Split by entry number: odd entries tune (part C's weight and B1 vs B2), even entries are
+  scored once with everything frozen.
+- **Secondary: P2b with rebuilt HSQC.** P2b benchmark records that have an assigned 1H
+  spectrum, with an HSQC built from their assigned 1H and 13C shifts, and tables trained on
+  the other ID half, as P2b. Rebuilt HSQC has none of the real gaps, so it is an upper
+  bound.
+
+**Combined score.** `13C score + w × HSQC score`, with w from {0.5, 1, 2}, chosen on the
+tuning half by the median rank of the true structure (ties broken by more ranked first,
+then the smaller w).
+
+**Measures.** As P2/P2b: the true structure's worst-case rank among its formula's
+candidates, ordered by tier then score: median, 90th percentile, worst, ranked first, top 10.
+
+**Hypotheses, stated before the results.**
+- **C-H1.** On the held-out BMRB half, 13C plus HSQC gives a lower median rank, or more
+  ranked first, than 13C alone, with the same candidates and tiers.
+- **C-H2.** HSQC alone (no 13C) ranks better than no prediction at all, so it carries
+  information of its own.
+
+**Limitations known now.** BMRB's samples are mostly metabolites in D2O
+(`hsqc_offsets.md`), and the PubChem snapshots cover only formulas with at least two records,
+so the cases scored are not a random draw of organic structures.
+
+## Reproducing
+
+Part A: the hold-out test `ProtonShiftHoldout` in the release build (see
+`docs/results.md` for the command and the results). Parts B and C: added with their PRs.
+
+## Changes
+
+None yet.
