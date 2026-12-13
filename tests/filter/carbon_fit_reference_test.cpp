@@ -2459,11 +2459,12 @@ TEST(CarbonFitReference, PartCChoosesByMedianThenFirstThenB1ThenSmallerW) {
 // ARISE_PART_C_DRY_FORMULAS=<n> ranks the first n BMRB formulas only, and prints counts but
 // no ranks for both sets (to check the run without seeing results).
 // The NMRexp labels the shipped 13C table is filled from (data/nmrexp_13c_labels.tar.gz,
-// unpacked by CMake), as extract records.
-std::vector<arise::tools::ShiftRecord> nmrexp_label_records() {
-    const auto text = read_text_file(std::string{arise::test::kNmrexpLabelsPath});
-    EXPECT_FALSE(text.empty()) << "cannot read " << arise::test::kNmrexpLabelsPath;
-    return arise::tools::parse_shift_extract(text);
+// unpacked by CMake), as extract records. The records view the file's text, so the text is kept
+// for the whole run, as in extract_records().
+const std::vector<arise::tools::ShiftRecord>& nmrexp_label_records() {
+    static const std::string text = read_text_file(std::string{arise::test::kNmrexpLabelsPath});
+    static const auto records = arise::tools::parse_shift_extract(text);
+    return records;
 }
 
 // The BMRB ranking of part C (`part` names it in the output) with `carbon` as the 13C table,
@@ -2550,8 +2551,8 @@ TEST(CarbonFitReference, DISABLED_HsqcRankingShippedTable) {
     std::size_t extract_left_out = 0;
     std::size_t labels_left_out = 0;
     const auto base = train_from(extract_records(), std::nullopt, excluded, extract_left_out);
-    const auto labels = nmrexp_label_records();
-    ASSERT_FALSE(labels.empty());
+    const auto& labels = nmrexp_label_records();
+    ASSERT_FALSE(labels.empty()) << "cannot read " << arise::test::kNmrexpLabelsPath;
     const auto filler = train_from(labels, std::nullopt, excluded, labels_left_out);
     const auto carbon = base.table.filled_from(filler.table);
     bmrb_ranking_report("part C2", carbon,
