@@ -748,8 +748,23 @@ of 29 ppm (the method's "Changes").
 **Found on the way: swapped HSQC lists in the BMRB reference.** Nine BMRB cases have an HSQC
 list whose 1H coordinates lie outside ARISE's 1H window; in the three checked (bmse000227,
 bmse000247, bmse000262) every cross peak has its 1H and 13C values swapped. The page would
-refuse these lists, but P4 part C and C2 ranked those three cases with them. That is 3 of 551
-cases, so it cannot move the medians much, but they are scored on wrong HSQC data.
+refuse these lists, but P4 part C and C2 ranked those three cases with them (two tuning, one
+held out).
+
+**P4 without them (the chemist's request, 2026-12-13).** A case's rank depends only on its own
+spectra and its formula's candidates, so leaving cases out changes no other case's rank. Both
+reports were recomputed from their saved ranks (`docs/data/p4_ranking/cases.tsv` and
+`docs/data/p4_ranking_shipped/cases.tsv`) with the reports' own definitions; with all cases
+the recomputation reproduces the published figures exactly. Without the three cases (290
+tuning, 258 held out):
+- **The choice is unchanged:** the tuning half again picks 13C + 2 × HSQC, B2, in part C and C2.
+- **Held out, the medians, ranked-first and top-10 counts are unchanged.** Only the 90th
+  percentiles move: part C 13C alone 471 → 466, HSQC alone 260 → 251, combined 208 → 203; C2
+  13C alone 407 → 406, HSQC alone 206 → 192, combined 164 → 162.
+- **C-H1 is unchanged:** 158 better, 73 worse (part C) and 150 better, 79 worse (C2), the same
+  sign-test p-values; the removed held-out case had tied.
+
+So P4's conclusions stand. P5 part C applies the readers' rule to every list it reads.
 
 **Limits.** One spectrum dominates BMRB: folate gives 148 of its 504 assigned cross peaks.
 These are assigned peaks, which may leave out artefacts a chemist's raw peak pick would
