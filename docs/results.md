@@ -23,7 +23,7 @@ They run only on request, in the release build:
 | Data | Version | Where |
 |---|---|---|
 | nmrshiftdb2 13C extract | nmredata SD file, sha256 `831a31e7…720` (built 2026-11-21, RDKit 2025.09.3) | `tests/data/reference/nmrshiftdb2_13c_all.tsv` (header records the source) |
-| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md`; HSQC-vs-1D results in `docs/data/hsqc_offsets/`; P4 ranking per case in `docs/data/p4_ranking/` |
+| BMRB 13C/HSQC cases | built 2026-11-05 from api.bmrb.io, 694 cases | `tests/data/reference/bmrb_*.tsv`, `BMRB_NOTICE.md`; HSQC-vs-1D results in `docs/data/hsqc_offsets/`; P4 ranking per case in `docs/data/p4_ranking/`; P5 HMBC ranking per case in `docs/data/p5_hmbc/` |
 | P2 tuning candidates | 114 records, 8 formulas (PR #43) | `tests/data/reference/nmrshiftdb2_pubchem_matches.tsv` and fixtures |
 | COCONUT 2.0 natural products | Zenodo record 13897048 v3 (2024-10), `coconut-10-2024.csv.zip`, MD5 `1d49f92a…7307` | downloaded by `.github/workflows/coconut-coverage.yml`; results in `docs/data/coconut_coverage/` |
 | P2b confirmation benchmark | 50 formulas, PubChem fetched 2026-12-07 by workflow run 47744531742 | `tests/data/benchmark/` |
@@ -774,3 +774,104 @@ Source: `HmbcReference.PartABondCountsReport` (`tests/chem/hmbc_reference_test.c
 runs with the normal tests:
 
     build/dev/tests/chem/arise_chem_tests --gtest_filter='HmbcReference.*'
+
+## P5 part C: ranking with 13C, HSQC and HMBC (2026-12-13)
+
+Method fixed beforehand: `docs/methods/p5_hmbc.md`, part C (committed in `7e95d72` and
+`37246ea`, before any HMBC result). Its last change, how C-H2 is tested and three smaller details,
+was committed in `c2a0e12` before any part C result; before the real run the report was run only
+in the counts-only mode (run 49166359051). Workflow run **49168161269**
+(`.github/workflows/p5-hmbc-ranking.yml`, label `run-p5-ranking` on PR #78, branch
+`feat/p5-hmbc-ranking`, commit `c2a0e12`; the report took 104 s). Snapshot release
+`pubchem-snapshots-2026-12-10`. The report and every case's ranks are in `docs/data/p5_hmbc/`.
+
+**Cases.**
+- **BMRB:** 143 of the 694 cases ranked (73 tuning, 70 held out). Left out: 514 with no HMBC
+  list, 34 with a formula without a snapshot, 2 whose true structure is not among the cleaned
+  candidates, 1 without a 13C or HSQC list. Tables as shipped (P4 part C2), without BMRB
+  structures.
+- **nmrshiftdb2:** 34 of the 42 in-scope HMBC records ranked (19 tuning, 15 held out). Left
+  out: 3 partly assigned, 2 without a matching 13C or 1H record, 2 with a formula without a
+  snapshot, 1 whose true structure is not among the candidates. Two-fold tables, each without
+  the set's structures; HSQC rebuilt from the assigned shifts; 13C peaks without types.
+
+Ranks are worst case except in C-H2, which uses mid-ranks (method, "Changes").
+Median / 90th percentile / worst; first; top 10.
+
+**Tuning halves.** The base is 13C + 2 × HSQC with B2; v is the weight on HMBC, λ the cost of a
+four-bond cross peak as a share of the cap.
+
+| Ordering | BMRB (73) | nmrshiftdb2 (19) |
+|---|---|---|
+| Base | 19 / 179 / 1053; 15; 30 | 2 / 385 / 407; 9; 13 |
+| HMBC alone, λ 0 | 22 / 473 / 1808; 17; 32 | 13 / 407 / 431; 3; 8 |
+| HMBC alone, λ ½ | 35 / 476 / 1808; 14; 26 | 13 / 186 / 407; 4; 9 |
+| HMBC alone, λ 1 | 35 / 460 / 1394; 14; 26 | 7 / 91 / 407; 7; 13 |
+| Base + ½ HMBC, λ 0 | 21 / 178 / 840; 17; 32 | 3 / 156 / 407; 8; 14 |
+| Base + ½ HMBC, λ ½ | **16 / 148 / 746; 16; 31** | 2 / 161 / 407; 9; 14 |
+| Base + ½ HMBC, λ 1 | 23 / 147 / 732; 14; 32 | 1 / 167 / 407; 10; 15 |
+| Base + 1 HMBC, λ 0 | 21 / 248 / 924; 17; 32 | 1 / 78 / 407; 10; 14 |
+| Base + 1 HMBC, λ ½ | 25 / 221 / 783; 16; 30 | 1 / 81 / 407; 10; 15 |
+| Base + 1 HMBC, λ 1 | 26 / 227 / 971; 15; 28 | **1 / 81 / 407; 11; 16** |
+| Base + 2 HMBC, λ 0 | 22 / 460 / 1780; 17; 32 | 3 / 81 / 407; 7; 13 |
+| Base + 2 HMBC, λ ½ | 26 / 313 / 1396; 15; 28 | 1 / 34 / 407; 10; 15 |
+| Base + 2 HMBC, λ 1 | 33 / 323 / 1232; 14; 28 | 1 / 35 / 407; 11; 15 |
+
+The rule (lowest median, then more ranked first, then smaller v, then smaller λ) chooses
+**base + ½ × HMBC, λ ½** on BMRB and **base + 1 × HMBC, λ 1** on nmrshiftdb2.
+
+**Held-out halves, scored once:**
+
+| Ordering | BMRB (70) | nmrshiftdb2 (15) |
+|---|---|---|
+| Tier alone | 1075 / 4257 / 7872; 0; 0 | 2057 / 6078 / 6972; 0; 0 |
+| Base | 20 / 203 / 498; 13; 29 | 4 / 152 / 170; 4; 10 |
+| HMBC alone (chosen λ, ties by the base) | 20 / 856 / 3568; 13; 28 | 12 / 187 / 234; 3; 7 |
+| **Base + chosen HMBC** | **11 / 224 / 913; 14; 34** | **2 / 35 / 56; 5; 10** |
+
+**Hypotheses.** Two-sided exact sign tests on the paired counts (ties dropped), as the method
+states.
+- **C-H1** (base + HMBC ranks better than the base: a lower median, or the same median with
+  more ranked first): **holds on both sets.**
+  - BMRB: median 20 → 11, first 13 → 14, top 10 29 → 34. Case by case 35 better, 23 the same,
+    12 worse (p = 0.0011).
+  - nmrshiftdb2: median 4 → 2, first 4 → 5, 90th percentile 152 → 35. Case by case 7 better,
+    4 the same, 4 worse (p = 0.55): the median rule is met, but 15 cases cannot show the
+    case-by-case gain is more than chance.
+- **C-H2** (HMBC alone carries information of its own; mid-ranks, tier alone → HMBC alone at
+  the chosen λ): **holds on both sets.** BMRB 50 better, 11 the same, 9 worse
+  (p = 5.3 × 10⁻⁸); nmrshiftdb2 13 better, 0 the same, 2 worse (p = 0.0074).
+
+**Seen in the results, not tested by the method:**
+- **The BMRB tail gets worse.** The median improves, but the 90th percentile rises from 203 to
+  224 and the worst from 498 to 913: in a few cases HMBC pushes the true structure down. A
+  likely reason, not checked here: with about 3 cross peaks per BMRB spectrum, the HMBC score
+  is a mean over very few peaks, so one cross peak the true structure fails to explain (for
+  example through a wrong 13C or HSQC pairing) moves it by a large share of the cap.
+- **11 of BMRB's 70 held-out cases have no cross peak with both an HSQC and a 13C partner**, so
+  HMBC cannot move them; they are among the 23 the same. nmrshiftdb2 has none.
+- **The two sets prefer different settings.** BMRB's short lists favour a light weight
+  (½, λ ½); nmrshiftdb2's longer lists (about 21 cross peaks each) favour more weight and a full
+  cost for four-bond peaks. On nmrshiftdb2's tuning half, BMRB's choice ranks at median 2 (first
+  9) against 1 (first 11) for its own.
+
+**For the page (part D), by the method's rule:** C-H1 holds on both sets and their choices
+differ, so the page uses **BMRB's: base + ½ × HMBC, λ ½**, since BMRB's HSQC is real.
+
+**Limits:**
+- **Small sets.** There are 70 and 15 held-out cases, so differences of a few ranks are not
+  resolved, and nmrshiftdb2's case-by-case result is not significant.
+- **BMRB's lists are short and its samples are mostly metabolites in D2O.** NH and OH
+  correlations of natural products in CDCl3 or DMSO are not represented.
+- **nmrshiftdb2's HSQC is rebuilt from assignments**, so its base is stronger than real data
+  would give.
+- **The cross peaks are assigned ones**, which may leave out artefacts that a raw peak pick
+  would include.
+
+Source: `CarbonFitReference.DISABLED_HmbcRankingPartC`
+(`tests/filter/carbon_fit_reference_test.cpp`). To rerun, dispatch
+`p5-hmbc-ranking.yml` (or add the `run-p5-ranking` label to a PR), or locally with the release
+unpacked:
+
+    ARISE_SNAPSHOT_DIR=<dir> ARISE_P5_OUT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
+      --gtest_also_run_disabled_tests --gtest_filter='*HmbcRankingPartC'
