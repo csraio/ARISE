@@ -10,9 +10,11 @@
 #include "arise/core/result.hpp"
 #include "arise/filter/groups.hpp"
 #include "arise/filter/proton_groups.hpp"
+#include "arise/io/correlation_csv.hpp"
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
 
@@ -49,6 +51,9 @@ struct SpectraText {
     /// The 1H list (shift, optional integral as a proton count), when entered; only group
     /// suggestions use it (the 1H plan, 2026-11-22).
     std::optional<SpectrumText> proton = std::nullopt;
+    /// The HSQC cross peaks (1H shift, 13C shift, optional intensity), when entered; used
+    /// only by the rank overload that takes a 1H table.
+    std::optional<SpectrumText> hsqc = std::nullopt;
 };
 
 /// The PubChem address listing every compound with `formula` (io::pubchem_formula_search_url).
@@ -66,6 +71,19 @@ struct SpectraText {
 /// was entered. Errors keep their code and name the spectrum: "1H spectrum: line 3: ...".
 [[nodiscard]] core::Result<std::optional<std::vector<io::ObservedPeak>>> read_protons(
     const SpectraText& spectra);
+
+/// The HSQC cross peaks (io::parse_hsqc_csv or io::parse_pasted_hsqc), or none when no HSQC
+/// was entered. Errors keep their code and name the spectrum: "HSQC spectrum: line 3: ...".
+[[nodiscard]] core::Result<std::optional<std::vector<io::CorrelationPeak>>> read_hsqc(
+    const SpectraText& spectra);
+
+/// How the HSQC score joins the 13C score: 13C score + kHsqcWeight x HSQC score, with
+/// hsqc_options(). Chosen on the BMRB tuning half in P4 part C (docs/results.md; method in
+/// docs/methods/p4_hsqc.md): w = 2, variant B2 (a per-sample 13C offset).
+inline constexpr double kHsqcWeight = 2.0;
+
+/// predict::HsqcScoreOptions at their defaults, with fit_carbon_offset (variant B2).
+[[nodiscard]] predict::HsqcScoreOptions hsqc_options();
 
 /// The groups each spectrum suggests, from ARISE's built-in measured windows.
 struct Suggestions {
@@ -104,6 +122,11 @@ struct RankedCandidate {
     /// How well the candidate's predicted 13C shifts explain the peaks (predict::score_carbons;
     /// ADR 0004), when ranked with a shift table; none for an eliminated candidate.
     std::optional<predict::CarbonScore> prediction;
+    /// How well the candidate's predicted HSQC explains the cross peaks (predict::score_hsqc
+    /// with hsqc_options()), when ranked with an HSQC and both tables; none otherwise.
+    std::optional<predict::HsqcScore> hsqc;
+    /// prediction's score + kHsqcWeight x hsqc's score, when both exist: the ranking's key.
+    std::optional<double> combined;
 
     friend bool operator==(const RankedCandidate&, const RankedCandidate&) = default;
 };
@@ -141,5 +164,17 @@ struct Ranking {
                                          const filter::ConfirmedGroups& confirmed,
                                          filter::SuggestOptions options,
                                          const predict::ShiftTable& table);
+
+/// rank with `carbon_table`; when the spectra hold an HSQC, every candidate not eliminated is
+/// also scored against it (predict::score_hsqc with both tables and hsqc_options()), and
+/// candidates are ordered by tier, then combined score (lower is better), then their cleaned
+/// order. Without an HSQC, the same ranking as the overload without `proton_table`.
+/// The same errors as rank, and the HSQC's (read_hsqc).
+[[nodiscard]] core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
+                                         const SpectraText& spectra,
+                                         const filter::ConfirmedGroups& confirmed,
+                                         filter::SuggestOptions options,
+                                         const predict::ShiftTable& carbon_table,
+                                         const predict::ShiftTable& proton_table);
 
 }  // namespace arise::pipeline

@@ -2,6 +2,7 @@
 
 #include "arise/io/number.hpp"
 #include "carbon_rows.hpp"
+#include "correlation_rows.hpp"
 #include "csv_table.hpp"
 #include "proton_rows.hpp"
 #include "text_lines.hpp"
@@ -75,34 +76,60 @@ bool is_header(std::string_view line) {
            std::none_of(fields.begin(), fields.end(), starts_like_a_number);
 }
 
-// Whether a line must, or may, carry an intensity after its shift.
-enum class Intensity : std::uint8_t { Optional, Required };
+// What a data line holds: the names of its fields in order, how many are required (the
+// rest are optional), and how to say so in an error.
+struct Layout {
+    std::vector<std::string_view> names;
+    std::size_t least = 1;
+    std::string_view expected;
+};
 
-// The table row of one data line: a shift and, as `intensity` allows, an intensity.
-core::Result<detail::TableRow> read_row(const detail::Line& line, Intensity intensity) {
+const Layout& shift_then_optional_intensity() {
+    static const Layout layout{
+        .names = {"shift", "intensity"},
+        .least = 1,
+        .expected = "a shift, optionally followed by an intensity",
+    };
+    return layout;
+}
+
+const Layout& shift_and_intensity() {
+    static const Layout layout{
+        .names = {"shift", "intensity"},
+        .least = 2,
+        .expected = "a shift and an intensity",
+    };
+    return layout;
+}
+
+const Layout& hsqc_layout() {
+    static const Layout layout{
+        .names = {"1H shift", "13C shift", "intensity"},
+        .least = 2,
+        .expected = "a 1H shift and a 13C shift, optionally followed by an intensity",
+    };
+    return layout;
+}
+
+// The table row of one data line, as `layout` describes it.
+core::Result<detail::TableRow> read_row(const detail::Line& line, const Layout& layout) {
     const auto fields = fields_of(line.text);
-    const std::size_t most = 2;
-    const std::size_t least = intensity == Intensity::Required ? 2 : 1;
-    if (fields.size() < least || fields.size() > most) {
-        const std::string expected = intensity == Intensity::Required
-                                         ? "a shift and an intensity"
-                                         : "a shift, optionally followed by an intensity";
+    if (fields.size() < layout.least || fields.size() > layout.names.size()) {
         return detail::error_at(core::ErrorCode::ParseError, line.number,
-                                "expected " + expected + ", found " +
+                                "expected " + std::string{layout.expected} + ", found " +
                                     std::to_string(fields.size()) + " fields in '" +
                                     std::string{line.text} + "'");
     }
     detail::TableRow row{
         .line = line.number,
-        .values = {std::nullopt, std::nullopt},
-        .texts = {{}, {}},
+        .values = std::vector<std::optional<double>>(layout.names.size()),
+        .texts = std::vector<std::string_view>(layout.names.size()),
     };
-    constexpr std::array<std::string_view, 2> kNames{"shift", "intensity"};
     for (std::size_t i = 0; i < fields.size(); ++i) {
         auto value = parse_decimal(fields[i]);
         if (!value.ok()) {
             return detail::error_at(core::ErrorCode::ParseError, line.number,
-                                    std::string{kNames[i]} + ": " + value.error().message);
+                                    std::string{layout.names[i]} + ": " + value.error().message);
         }
         row.values[i] = value.value();
         row.texts[i] = fields[i];
@@ -110,18 +137,19 @@ core::Result<detail::TableRow> read_row(const detail::Line& line, Intensity inte
     return row;
 }
 
-// Reads every data line of `text` into a peak with `convert`.
-template <typename Peak, typename Convert>
-core::Result<std::vector<Peak>> read_pasted(std::string_view text, Intensity intensity,
-                                            Convert convert) {
+// Reads every data line of `text` into a peak with `convert`; the first line is skipped when
+// `header` says it is one.
+template <typename Peak, typename Header, typename Convert>
+core::Result<std::vector<Peak>> read_pasted(std::string_view text, const Layout& layout,
+                                            Header header, Convert convert) {
     auto lines = pasted_lines(text);
-    if (!lines.empty() && is_header(lines.front().text)) {
+    if (!lines.empty() && header(lines.front().text)) {
         lines.erase(lines.begin());
     }
     std::vector<detail::TableRow> rows;
     rows.reserve(lines.size());
     for (const auto& line : lines) {
-        auto row = read_row(line, intensity);
+        auto row = read_row(line, layout);
         if (!row.ok()) {
             return std::move(row).error();
         }
@@ -130,10 +158,28 @@ core::Result<std::vector<Peak>> read_pasted(std::string_view text, Intensity int
     return detail::convert_rows<Peak>(std::move(rows), convert);
 }
 
+// Whether `line`, the first with content, is an HSQC header: every field has a letter. A
+// nucleus name starts with a digit ("1H", "13C"), so is_header's rule would read it as data;
+// a field without a letter ("7,28") still makes the line data, so a mistyped first peak is
+// an error, never skipped.
+bool is_hsqc_header(std::string_view line) {
+    const auto fields = fields_of(line);
+    return std::all_of(fields.begin(), fields.end(), [](std::string_view field) {
+        return std::any_of(field.begin(), field.end(), is_letter);
+    });
+}
+
+constexpr detail::CorrelationNames kPastedHsqcNames{
+    .proton = "1H shift",
+    .carbon = "13C shift",
+    .swap_hint = "paste the 1H shift first, then the 13C shift",
+};
+
 }  // namespace
 
 core::Result<std::vector<CarbonPeak>> parse_pasted_carbon(std::string_view text) {
-    auto peaks = read_pasted<CarbonPeak>(text, Intensity::Optional, detail::to_carbon_peak);
+    auto peaks = read_pasted<CarbonPeak>(text, shift_then_optional_intensity(), is_header,
+                                         detail::to_carbon_peak);
     if (peaks.ok() && peaks.value().empty()) {
         return core::Error{
             .code = core::ErrorCode::ParseError,
@@ -144,7 +190,8 @@ core::Result<std::vector<CarbonPeak>> parse_pasted_carbon(std::string_view text)
 }
 
 core::Result<std::vector<ObservedPeak>> parse_pasted_protons(std::string_view text) {
-    auto peaks = read_pasted<ObservedPeak>(text, Intensity::Optional, detail::to_proton_peak);
+    auto peaks = read_pasted<ObservedPeak>(text, shift_then_optional_intensity(), is_header,
+                                           detail::to_proton_peak);
     if (peaks.ok() && peaks.value().empty()) {
         return core::Error{
             .code = core::ErrorCode::ParseError,
@@ -155,7 +202,21 @@ core::Result<std::vector<ObservedPeak>> parse_pasted_protons(std::string_view te
 }
 
 core::Result<std::vector<DeptPeak>> parse_pasted_dept(std::string_view text) {
-    return read_pasted<DeptPeak>(text, Intensity::Required, detail::to_dept_peak);
+    return read_pasted<DeptPeak>(text, shift_and_intensity(), is_header, detail::to_dept_peak);
+}
+
+core::Result<std::vector<CorrelationPeak>> parse_pasted_hsqc(std::string_view text) {
+    auto peaks = read_pasted<CorrelationPeak>(
+        text, hsqc_layout(), is_hsqc_header, [](const detail::TableRow& row) {
+            return detail::to_correlation_peak(row, kPastedHsqcNames, true);
+        });
+    if (peaks.ok() && peaks.value().empty()) {
+        return core::Error{
+            .code = core::ErrorCode::ParseError,
+            .message = "no HSQC cross peaks: paste one 1H shift and one 13C shift per line",
+        };
+    }
+    return peaks;
 }
 
 }  // namespace arise::io

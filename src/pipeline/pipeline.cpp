@@ -5,6 +5,7 @@
 #include "arise/core/formula.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/io/carbon_csv.hpp"
+#include "arise/io/correlation_csv.hpp"
 #include "arise/io/pasted_peaks.hpp"
 #include "arise/io/peak_csv.hpp"
 
@@ -134,12 +135,12 @@ core::Result<Assessed> assess(const io::Candidate& candidate,
     };
 }
 
-// Candidate indices best first: by the carbon fit (filter::order_by_fit) without scores;
-// with scores, by tier, then score, then cleaned order.
-std::vector<std::size_t> ranking_order(
-    const std::vector<filter::CarbonFit>& fits,
-    const std::vector<std::optional<predict::CarbonScore>>& scores) {
-    if (scores.empty()) {
+// Candidate indices best first: by the carbon fit (filter::order_by_fit) without keys; with
+// keys (one per candidate, none for one not scored), by tier, then scored before unscored,
+// then key, then cleaned order.
+std::vector<std::size_t> ranking_order(const std::vector<filter::CarbonFit>& fits,
+                                       const std::vector<std::optional<double>>& keys) {
+    if (keys.empty()) {
         return filter::order_by_fit(fits);
     }
     std::vector<std::size_t> order(fits.size());
@@ -150,19 +151,25 @@ std::vector<std::size_t> ranking_order(
         if (fits[a].verdict.tier != fits[b].verdict.tier) {
             return fits[a].verdict.tier < fits[b].verdict.tier;
         }
-        if (scores[a].has_value() != scores[b].has_value()) {
-            return scores[a].has_value();
+        if (keys[a].has_value() != keys[b].has_value()) {
+            return keys[a].has_value();
         }
-        return scores[a].has_value() && scores[a]->score < scores[b]->score;
+        return keys[a].has_value() && *keys[a] < *keys[b];
     });
     return order;
 }
 
-// rank, scoring with `table` when there is one.
+// The shift tables a ranking scores with: none, 13C only, or 13C and 1H.
+struct Tables {
+    const predict::ShiftTable* carbon = nullptr;
+    const predict::ShiftTable* proton = nullptr;
+};
+
+// rank, scoring with the tables there are.
 core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubchem_csv,
                                 const SpectraText& spectra,
                                 const filter::ConfirmedGroups& confirmed,
-                                filter::SuggestOptions options, const predict::ShiftTable* table);
+                                filter::SuggestOptions options, Tables tables);
 
 }  // namespace
 
@@ -209,6 +216,26 @@ core::Result<std::optional<std::vector<io::ObservedPeak>>> read_protons(
         return named("1H spectrum", std::move(peaks).error());
     }
     return std::optional{std::move(peaks).value()};
+}
+
+core::Result<std::optional<std::vector<io::CorrelationPeak>>> read_hsqc(
+    const SpectraText& spectra) {
+    if (!spectra.hsqc.has_value()) {
+        return std::optional<std::vector<io::CorrelationPeak>>{};
+    }
+    auto peaks = spectra.hsqc->format == TextFormat::Csv
+                     ? io::parse_hsqc_csv(spectra.hsqc->text)
+                     : io::parse_pasted_hsqc(spectra.hsqc->text);
+    if (!peaks.ok()) {
+        return named("HSQC spectrum", std::move(peaks).error());
+    }
+    return std::optional{std::move(peaks).value()};
+}
+
+predict::HsqcScoreOptions hsqc_options() {
+    predict::HsqcScoreOptions options;
+    options.fit_carbon_offset = true;
+    return options;
 }
 
 core::Result<Suggestions> suggest(const SpectraText& spectra, filter::SuggestOptions options,
@@ -271,21 +298,84 @@ std::optional<chem::Group> group_named(std::string_view name) {
 core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
                            const SpectraText& spectra, const filter::ConfirmedGroups& confirmed,
                            filter::SuggestOptions options) {
-    return rank_with(formula, pubchem_csv, spectra, confirmed, options, nullptr);
+    return rank_with(formula, pubchem_csv, spectra, confirmed, options, {});
 }
 
 core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
                            const SpectraText& spectra, const filter::ConfirmedGroups& confirmed,
                            filter::SuggestOptions options, const predict::ShiftTable& table) {
-    return rank_with(formula, pubchem_csv, spectra, confirmed, options, &table);
+    return rank_with(formula, pubchem_csv, spectra, confirmed, options, {.carbon = &table});
+}
+
+core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
+                           const SpectraText& spectra, const filter::ConfirmedGroups& confirmed,
+                           filter::SuggestOptions options, const predict::ShiftTable& carbon_table,
+                           const predict::ShiftTable& proton_table) {
+    return rank_with(formula, pubchem_csv, spectra, confirmed, options,
+                     {.carbon = &carbon_table, .proton = &proton_table});
 }
 
 namespace {
 
+// The HSQC cross peaks a ranking with `tables` uses: none without a 1H table or an HSQC.
+core::Result<std::optional<std::vector<io::CorrelationPeak>>> hsqc_for(const SpectraText& spectra,
+                                                                       Tables tables) {
+    if (tables.carbon == nullptr || tables.proton == nullptr) {
+        return std::optional<std::vector<io::CorrelationPeak>>{};
+    }
+    return read_hsqc(spectra);
+}
+
+// One candidate's scores: 13C, then HSQC when there are cross peaks. Both none when the
+// candidate was eliminated before its molecule was kept.
+struct Scores {
+    std::optional<predict::CarbonScore> carbon;
+    std::optional<predict::HsqcScore> hsqc;
+};
+
+core::Result<Scores> scores_of(const Assessed& assessed,
+                               const std::vector<nmr1d::CarbonAssignment>& peaks,
+                               const std::optional<std::vector<io::CorrelationPeak>>& hsqc,
+                               Tables tables) {
+    Scores scores;
+    if (tables.carbon == nullptr || !assessed.molecule.has_value() ||
+        !assessed.perception.has_value()) {
+        return scores;
+    }
+    const auto& molecule = *assessed.molecule;
+    const auto& perception = *assessed.perception;
+    auto carbon = predict::score_carbons(molecule, perception, assessed.fit.most_classes, peaks,
+                                         *tables.carbon);
+    if (!carbon.ok()) {
+        return std::move(carbon).error();
+    }
+    scores.carbon = std::move(carbon).value();
+    if (hsqc.has_value()) {
+        auto scored = predict::score_hsqc(molecule, perception, assessed.fit.most_classes, *hsqc,
+                                          *tables.carbon, *tables.proton, hsqc_options());
+        if (!scored.ok()) {
+            return std::move(scored).error();
+        }
+        scores.hsqc = std::move(scored).value();
+    }
+    return scores;
+}
+
+// The ranking key of `scores`: the combined score with an HSQC, else the 13C score.
+std::optional<double> key_of(const Scores& scores) {
+    if (!scores.carbon.has_value()) {
+        return std::nullopt;
+    }
+    if (scores.hsqc.has_value()) {
+        return scores.carbon->score + (kHsqcWeight * scores.hsqc->score);
+    }
+    return scores.carbon->score;
+}
+
 core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubchem_csv,
                                 const SpectraText& spectra,
                                 const filter::ConfirmedGroups& confirmed,
-                                filter::SuggestOptions options, const predict::ShiftTable* table) {
+                                filter::SuggestOptions options, Tables tables) {
     const auto parsed = core::Formula::parse(formula);
     if (!parsed.ok()) {
         return parsed.error();
@@ -294,31 +384,34 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
     if (!peaks.ok()) {
         return peaks.error();
     }
+    const auto hsqc = hsqc_for(spectra, tables);
+    if (!hsqc.ok()) {
+        return hsqc.error();
+    }
     auto imported = io::import_pubchem_csv(pubchem_csv);
     if (!imported.ok()) {
         return std::move(imported).error();
     }
     const auto& candidates = imported.value().candidates;
     std::vector<filter::CarbonFit> fits;
-    std::vector<std::optional<predict::CarbonScore>> scores;
+    std::vector<Scores> scores(candidates.size());
+    std::vector<std::optional<double>> keys;
     fits.reserve(candidates.size());
-    if (table != nullptr) {
-        scores.resize(candidates.size());
+    if (tables.carbon != nullptr) {
+        keys.resize(candidates.size());
     }
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         auto assessed = assess(candidates[i], peaks.value(), confirmed, options);
         if (!assessed.ok()) {
             return std::move(assessed).error();
         }
-        const auto& molecule = assessed.value().molecule;
-        const auto& perception = assessed.value().perception;
-        if (table != nullptr && molecule.has_value() && perception.has_value()) {
-            auto scored = predict::score_carbons(
-                *molecule, *perception, assessed.value().fit.most_classes, peaks.value(), *table);
-            if (!scored.ok()) {
-                return std::move(scored).error();
-            }
-            scores[i] = std::move(scored).value();
+        auto scored = scores_of(assessed.value(), peaks.value(), hsqc.value(), tables);
+        if (!scored.ok()) {
+            return std::move(scored).error();
+        }
+        scores[i] = std::move(scored).value();
+        if (tables.carbon != nullptr) {
+            keys[i] = key_of(scores[i]);
         }
         fits.push_back(std::move(assessed).value().fit);
     }
@@ -329,12 +422,14 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
         .candidates = {},
     };
     ranking.candidates.reserve(candidates.size());
-    for (const auto index : ranking_order(fits, scores)) {
+    for (const auto index : ranking_order(fits, keys)) {
         const auto cid = cid_of(candidates[index]);
         if (!cid.ok()) {
             return cid.error();
         }
         auto& fit = fits[index];
+        const bool both = scores[index].carbon.has_value() && scores[index].hsqc.has_value();
+        const auto combined = both ? keys[index] : std::nullopt;
         ranking.candidates.push_back({
             .cid = cid.value(),
             .smiles = candidates[index].smiles,
@@ -343,7 +438,9 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
             .environments_fewest = fit.environments_fewest,
             .environments_most = fit.environments_most,
             .notes = std::move(fit.notes),
-            .prediction = scores.empty() ? std::nullopt : std::move(scores[index]),
+            .prediction = std::move(scores[index].carbon),
+            .hsqc = std::move(scores[index].hsqc),
+            .combined = combined,
         });
     }
     return ranking;

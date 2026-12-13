@@ -101,7 +101,7 @@ Result<std::optional<SpectrumText>> optional_spectrum_of(const val& value,
 
 Result<SpectraText> spectra_of(const val& value) {
     if (!is_object(value)) {
-        return invalid("spectra must be {carbon, dept135, dept90}");
+        return invalid("spectra must be {carbon, dept135, dept90, proton, hsqc}");
     }
     auto carbon = spectrum_of(value["carbon"], "spectra.carbon");
     if (!carbon.ok()) {
@@ -119,10 +119,15 @@ Result<SpectraText> spectra_of(const val& value) {
     if (!proton.ok()) {
         return std::move(proton).error();
     }
+    auto hsqc = optional_spectrum_of(value["hsqc"], "spectra.hsqc");
+    if (!hsqc.ok()) {
+        return std::move(hsqc).error();
+    }
     return SpectraText{.carbon = std::move(carbon).value(),
                        .dept135 = std::move(dept135).value(),
                        .dept90 = std::move(dept90).value(),
-                       .proton = std::move(proton).value()};
+                       .proton = std::move(proton).value(),
+                       .hsqc = std::move(hsqc).value()};
 }
 
 // The groups named in the JavaScript array `value`.
@@ -212,6 +217,15 @@ std::string read_protons(const val& spectra) {
                    [](const auto& peaks) { return arise::pipeline::protons_json(peaks); });
 }
 
+std::string read_hsqc(const val& spectra) {
+    const auto parsed = spectra_of(spectra);
+    if (!parsed.ok()) {
+        return arise::pipeline::to_json(parsed.error());
+    }
+    return json_of(arise::pipeline::read_hsqc(parsed.value()),
+                   [](const auto& peaks) { return arise::pipeline::hsqc_json(peaks); });
+}
+
 // The confirmed groups from the JavaScript arrays `present`, `absent` and `likely` (groups
 // confirmed from 1H evidence only: soft, filter::ConfirmedGroups::likely_present).
 Result<arise::filter::ConfirmedGroups> confirmed_of(const val& present, const val& absent,
@@ -252,32 +266,38 @@ val read_shift_table(const val& bytes) {
 
 // The table `value` holds: none for null or undefined, an error for anything but a
 // ShiftTable object.
-Result<const ShiftTable*> table_of(const val& value) {
+Result<const ShiftTable*> table_of(const val& value, const std::string& what) {
     if (value.isNull() || value.isUndefined()) {
         return static_cast<const ShiftTable*>(nullptr);
     }
     if (!is_object(value) || !value.instanceof(val::module_property("ShiftTable"))) {
-        return invalid("table must be a ShiftTable from readShiftTable, or null");
+        return invalid(what + " must be a ShiftTable from readShiftTable, or null");
     }
     // A pointer, so the table is not copied: the JavaScript object keeps owning it.
     return &value.as<const LoadedTable*>(emscripten::allow_raw_pointers())->table();
 }
 
 std::string rank(const val& formula, const val& pubchem_csv, const val& spectra, const val& present,
-                 const val& absent, const val& likely, const val& use_dept, const val& table) {
+                 const val& absent, const val& likely, const val& use_dept, const val& table,
+                 const val& proton_table) {
     const auto formula_text = string_of(formula, "formula");
     const auto csv = string_of(pubchem_csv, "pubchemCsv");
     const auto parsed = spectra_of(spectra);
     const auto confirmed = confirmed_of(present, absent, likely);
     const auto dept = flag_of(use_dept, "useDept");
-    const auto shifts = table_of(table);
+    const auto shifts = table_of(table, "table");
+    const auto protons = table_of(proton_table, "protonTable");
     for (const Error* error :
          {formula_text.ok() ? nullptr : &formula_text.error(), csv.ok() ? nullptr : &csv.error(),
           parsed.ok() ? nullptr : &parsed.error(), confirmed.ok() ? nullptr : &confirmed.error(),
-          dept.ok() ? nullptr : &dept.error(), shifts.ok() ? nullptr : &shifts.error()}) {
+          dept.ok() ? nullptr : &dept.error(), shifts.ok() ? nullptr : &shifts.error(),
+          protons.ok() ? nullptr : &protons.error()}) {
         if (error != nullptr) {
             return arise::pipeline::to_json(*error);
         }
+    }
+    if (protons.value() != nullptr && shifts.value() == nullptr) {
+        return arise::pipeline::to_json(invalid("protonTable needs a 13C table as table"));
     }
     const auto write = [](const arise::pipeline::Ranking& ranking) {
         return arise::pipeline::to_json(ranking);
@@ -288,9 +308,15 @@ std::string rank(const val& formula, const val& pubchem_csv, const val& spectra,
                                              confirmed.value(), options),
                        write);
     }
-    return json_of(arise::pipeline::rank(formula_text.value(), csv.value(), parsed.value(),
-                                         confirmed.value(), options, *shifts.value()),
-                   write);
+    if (protons.value() == nullptr) {
+        return json_of(arise::pipeline::rank(formula_text.value(), csv.value(), parsed.value(),
+                                             confirmed.value(), options, *shifts.value()),
+                       write);
+    }
+    return json_of(
+        arise::pipeline::rank(formula_text.value(), csv.value(), parsed.value(), confirmed.value(),
+                              options, *shifts.value(), *protons.value()),
+        write);
 }
 
 }  // namespace
@@ -304,5 +330,6 @@ EMSCRIPTEN_BINDINGS(arise_engine) {
     emscripten::function("readSpectra", &read_spectra);
     emscripten::function("suggest", &suggest);
     emscripten::function("readProtons", &read_protons);
+    emscripten::function("readHsqc", &read_hsqc);
     emscripten::function("rank", &rank);
 }

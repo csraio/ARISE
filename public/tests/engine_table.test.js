@@ -10,12 +10,19 @@ import { EngineError } from "../js/engine.js";
 import { benchmarkCase, benchmarkSearch, builtEngine, pastedSpectra, siteFile } from "./fixtures.js";
 
 const tablePath = "data/carbon_shifts.arst";
+const protonTablePath = "data/proton_shifts.arst";
 
 // The shipped table's sha256 as the native Linux release build writes it: recorded by
 // .github/workflows/coconut-coverage.yml (run 48600841018, tables.sha256, table_all.arst)
 // from the same tool, extract and labels. The web build compiles that tool to WebAssembly,
 // and golden rule 4 says it must write the same bytes.
 const shippedTableSha256 = "a26365f5b31f71fa403370073bb9daa07f5bae2fd743f78659885dfb8ef23e9c";
+// The shipped 1H table (P4 part A): every nmrshiftdb2 1H record up to radius 4, written by
+// the native macOS release build of the same tool (`arise_self_train_shifts
+// --write-extract-table tests/data/reference/nmrshiftdb2_1h_all.tsv`, 2026-12-12). Its size
+// is the one docs/results.md recorded for that table on 2026-12-11 (ProtonShiftHoldout).
+const shippedProtonTableSha256 = "1b02bb6ba098953b4b3700f898df57b6ae5726f0f312d3a694a702d32083bb43";
+const shippedProtonTableBytes = 1943992;
 // The chemist's download budget for the predictor (2026-12-07), as in
 // tests/predict/nmrexp_labels_test.cpp.
 const budgetBytes = 40 * 1000 * 1000;
@@ -24,13 +31,20 @@ let engine;
 let benchmark;
 let tableBytes;
 let table;
+let protonTableBytes;
+let protonTable;
 before(async () => {
   engine = await builtEngine();
   benchmark = benchmarkCase();
   tableBytes = siteFile(tablePath);
   table = engine.readShiftTable(tableBytes);
+  protonTableBytes = siteFile(protonTablePath);
+  protonTable = engine.readShiftTable(protonTableBytes);
 });
-after(() => table?.delete());
+after(() => {
+  table?.delete();
+  protonTable?.delete();
+});
 
 function rankBenchmark(overrides = {}) {
   return engine.rank({
@@ -114,4 +128,76 @@ test("rank rejects a table that is not one from readShiftTable", () => {
   for (const value of [{}, "table", 3, tableBytes]) {
     assertEngineError(() => rankBenchmark({ table: value }), "InvalidArgument");
   }
+});
+
+// ---- the 1H table and the HSQC score (P4) ---------------------------------------------
+
+// Illustrative cross peaks, not measured data: 1H shift, then 13C shift.
+const someHsqc = "7.3\t128\n3.7\t55\n2.5\t40\n1.2\t22\n0.9\t14\n";
+
+function withHsqc(text = someHsqc) {
+  return { ...pastedSpectra(benchmark), hsqc: { format: "pasted", text } };
+}
+
+test("the site's 1H table is the shipped 1H table, byte for byte", () => {
+  assert.equal(protonTableBytes.length, shippedProtonTableBytes);
+  const digest = createHash("sha256").update(protonTableBytes).digest("hex");
+  assert.equal(digest, shippedProtonTableSha256);
+});
+
+test("both tables together fit the download budget", () => {
+  const total = tableBytes.length + protonTableBytes.length;
+  assert.ok(total <= budgetBytes, `${total} bytes`);
+});
+
+test("rank with both tables and an HSQC scores every candidate not eliminated against it", () => {
+  const ranking = rankBenchmark({ table, protonTable, spectra: withHsqc() });
+  const kept = ranking.candidates.filter((c) => c.tier !== "eliminated");
+  assert.ok(kept.length > 0);
+  for (const c of ranking.candidates) {
+    if (c.tier === "eliminated") {
+      assert.equal(c.hsqc, null, `CID ${c.cid}`);
+      assert.equal(c.combined, null, `CID ${c.cid}`);
+    } else {
+      assert.equal(typeof c.hsqc.score, "number", `CID ${c.cid}`);
+      assert.equal(typeof c.hsqc.carbon_offset, "number", `CID ${c.cid}`);
+      assert.ok(c.hsqc.slots.length > 0, `CID ${c.cid}`);
+      // The JSON rounds scores to three decimals, so the sum is checked to that.
+      assert.ok(Math.abs(c.combined - (c.prediction.score + 2 * c.hsqc.score)) <= 0.002, `CID ${c.cid}`);
+    }
+  }
+});
+
+test("rank with an HSQC orders by tier, then combined score", () => {
+  const ranking = rankBenchmark({ table, protonTable, spectra: withHsqc() });
+  const tierOrder = { active: 0, "back-burner": 1, eliminated: 2 };
+  for (let i = 1; i < ranking.candidates.length; i++) {
+    const a = ranking.candidates[i - 1];
+    const b = ranking.candidates[i];
+    assert.ok(tierOrder[a.tier] <= tierOrder[b.tier], `${a.cid} ${b.cid}`);
+    if (a.tier === b.tier && a.combined !== null && b.combined !== null) {
+      assert.ok(a.combined <= b.combined, `${a.cid} ${b.cid}`);
+    }
+  }
+});
+
+test("rank without an HSQC is the same with or without the 1H table", () => {
+  assert.equal(
+    JSON.stringify(rankBenchmark({ table, protonTable })),
+    JSON.stringify(rankBenchmark({ table })),
+  );
+});
+
+test("rank rejects a 1H table without a 13C table, or one that is not a table", () => {
+  assertEngineError(() => rankBenchmark({ protonTable, spectra: withHsqc() }), "InvalidArgument");
+  for (const value of [{}, "table", 3, protonTableBytes]) {
+    assertEngineError(() => rankBenchmark({ table, protonTable: value }), "InvalidArgument");
+  }
+});
+
+test("rank passes an HSQC that does not read on as an error naming it", () => {
+  assert.throws(
+    () => rankBenchmark({ table, protonTable, spectra: withHsqc("7,3 128\n") }),
+    (error) => error instanceof EngineError && error.code === "ParseError" && error.message.startsWith("HSQC spectrum"),
+  );
 });

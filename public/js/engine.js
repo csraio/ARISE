@@ -26,8 +26,9 @@ export function parseAnswer(text) {
 /**
  * Wraps an instantiated engine module (the object createAriseEngine resolves to).
  *
- * Spectra are {carbon, dept135, dept90, proton}; each spectrum is {format: "csv" | "pasted",
- * text}, and dept135/dept90/proton are null when not recorded.
+ * Spectra are {carbon, dept135, dept90, proton, hsqc}; each spectrum is {format: "csv" |
+ * "pasted", text}, and dept135/dept90/proton/hsqc are null when not recorded. A pasted HSQC
+ * has a 1H shift, then a 13C shift, then optionally an intensity on each line.
  */
 export function wrapEngine(module) {
   return {
@@ -54,13 +55,18 @@ export function wrapEngine(module) {
     readProtons(spectra) {
       return parseAnswer(module.readProtons(spectra));
     },
+    /** The HSQC cross peaks as read: [{proton, carbon, intensity}], or null without an HSQC. */
+    readHsqc(spectra) {
+      return parseAnswer(module.readHsqc(spectra));
+    },
     /** Group suggestions with their 13C and 1H evidence: [{group, evidence: [...]}]. */
     suggest(spectra, useDept) {
       return parseAnswer(module.suggest(spectra, useDept));
     },
     /**
-     * Reads a 13C shift table's bytes (a Uint8Array, e.g. the site's data/carbon_shifts.arst)
-     * into an engine object to pass to rank as `table`. Free it with its delete() method.
+     * Reads a shift table's bytes (a Uint8Array: the site's data/carbon_shifts.arst for 13C,
+     * data/proton_shifts.arst for 1H) into an engine object to pass to rank as `table` or
+     * `protonTable`. Free it with its delete() method.
      */
     readShiftTable(bytes) {
       const answer = module.readShiftTable(bytes);
@@ -74,11 +80,23 @@ export function wrapEngine(module) {
      * The cleaned PubChem list, ranked: {formula, rows, removed, candidates}. `likely` are
      * groups confirmed from 1H evidence only: candidates without them are back-burnered.
      * With a `table` from readShiftTable, every candidate not eliminated is also scored by its
-     * predicted 13C shifts (its `prediction`); without one, `prediction` is null.
+     * predicted 13C shifts (its `prediction`); without one, `prediction` is null. With a
+     * `protonTable` too and an HSQC in the spectra, each is also scored against the HSQC (its
+     * `hsqc`), and candidates are ordered by tier, then `combined` (13C score + 2 x HSQC score).
      */
-    rank({ formula, pubchemCsv, spectra, present, absent, likely = [], useDept, table = null }) {
+    rank({
+      formula,
+      pubchemCsv,
+      spectra,
+      present,
+      absent,
+      likely = [],
+      useDept,
+      table = null,
+      protonTable = null,
+    }) {
       return parseAnswer(
-        module.rank(formula, pubchemCsv, spectra, present, absent, likely, useDept, table),
+        module.rank(formula, pubchemCsv, spectra, present, absent, likely, useDept, table, protonTable),
       );
     },
   };
