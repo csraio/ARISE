@@ -172,7 +172,8 @@ median, 90th percentile, worst, ranked first and in the top 10.
 - **C-H1.** Base + HMBC ranks the true structure better than the base: a lower median rank, or
   the same median with more ranked first. Also reported case by case (better, same, worse).
 - **C-H2.** HMBC alone carries information of its own: case by case against the tier alone,
-  more cases better than worse.
+  more cases better than worse. Ranked with mid-ranks, without a base tie-break (see Changes,
+  "how C-H2 is tested").
 
 A two-sided exact sign test on the paired counts (ties dropped) is reported for each, per
 set.
@@ -220,3 +221,22 @@ every case's ranks go into `docs/data/p5_hmbc/`.
   such a list. This rule existed before P5 and was not tuned. It leaves out 2 spectra (151
   cross peaks). The bond counts use assignments, not coordinates, and are unchanged. Part C
   applies the same rule to every list it reads.
+- **Part C, how C-H2 is tested (2026-12-13), before any part C result.** As stated, C-H2
+  compares the tier then HMBC (ties broken by the base score) against the tier alone, with
+  worst-case ranks. Under worst-case ranks a further sort key can only lift the true structure,
+  so "worse" cannot occur and the sign test passes whatever HMBC contains; the base tie-break
+  would also bring in 13C and HSQC information. (P4's C-H2 had the same property: it reported
+  0 worse by construction.) The chemist decided that C-H2 alone uses **mid-ranks**: candidates
+  tied with the true structure share the middle place, 1 + (candidates ahead) + (candidates
+  tied) / 2, and HMBC alone has no base tie-break. Both orderings of C-H2 (tier alone; tier,
+  then the HMBC score with the λ chosen on the tuning half) are ranked this way. If HMBC carried
+  no information, the true structure would fall above and below the middle of its tier about
+  equally often, so the sign test has a real null. Everything else in part C, C-H1 included,
+  keeps worst-case ranks. Two details the method left open are fixed here, also before any
+  result: a candidate with no HMBC score (no counted cross peak) gets an HMBC term of 0 in every
+  ordering, as B2's fall-back says; and the base is computed from the same 13C and HSQC (B2)
+  scores whose pairings `score_hmbc` reads. For nmrshiftdb2, every table (both 13C folds, the
+  NMRexp filling and both 1H folds) leaves out every structure of the set, so a record whose
+  structure appears under another ID of the other parity is still scored without it, where P4
+  instead dropped such records. The run's counts-only mode ranks every formula but prints only
+  how many cases were ranked and left out, by reason.

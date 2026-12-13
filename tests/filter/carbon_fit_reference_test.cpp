@@ -19,8 +19,12 @@
 #include "arise/core/formula.hpp"
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/hybridization.hpp"
+#include "arise/hmbc/partners.hpp"
+#include "arise/io/carbon_csv.hpp"
 #include "arise/io/correlation_csv.hpp"
+#include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
+#include "arise/predict/hmbc_score.hpp"
 #include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
@@ -28,6 +32,7 @@
 #include "bmrb_cases.hpp"
 #include "group_shifts.hpp"
 #include "nmrexp_fixture.hpp"
+#include "nmrshiftdb_hmbc.hpp"
 #include "reference_fixtures.hpp"
 
 #include <gtest/gtest.h>
@@ -39,12 +44,14 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1975,9 +1982,11 @@ std::vector<CarbonAssignment> untyped_carbon_peaks(const arise::test::BmrbCase& 
     return peaks;
 }
 
-std::vector<arise::io::CorrelationPeak> listed_cross_peaks(const arise::test::BmrbCase& one) {
+// The cross peaks of the case's 2D list `name` ("HSQC" or "HMBC") with both coordinates.
+std::vector<arise::io::CorrelationPeak> listed_cross_peaks(const arise::test::BmrbCase& one,
+                                                           std::string_view name = "HSQC") {
     std::vector<arise::io::CorrelationPeak> peaks;
-    for (const auto& peak : one.list("HSQC")) {
+    for (const auto& peak : one.list(name)) {
         if (peak.h_shift && peak.c_shift) {
             peaks.push_back({
                 .proton = arise::core::Ppm{*peak.h_shift},
@@ -2096,7 +2105,8 @@ std::pair<std::size_t, std::size_t> median_and_first(std::vector<std::size_t> ra
             static_cast<std::size_t>(std::count(ranks.begin(), ranks.end(), std::size_t{1}))};
 }
 
-std::vector<std::size_t> ranks_under(const std::vector<CaseRanks>& cases, bool tuning,
+template <typename Case>
+std::vector<std::size_t> ranks_under(const std::vector<Case>& cases, bool tuning,
                                      std::size_t ordering) {
     std::vector<std::size_t> ranks;
     for (const auto& one : cases) {
@@ -2563,6 +2573,842 @@ TEST(CarbonFitReference, DISABLED_HsqcRankingShippedTable) {
                             " extract records and " + std::to_string(labels_left_out) +
                             " NMRexp labels with a BMRB structure",
                         false);
+#endif
+}
+
+// ---- P5 part C, ranking with 13C, HSQC and HMBC (docs/methods/p5_hmbc.md) -------------------
+
+#ifndef __EMSCRIPTEN__
+// The method's grid of four-bond costs (lambda: the share of the cap a four-bond peak costs).
+constexpr std::array<double, 3> kLambdas = {0.0, 0.5, 1.0};
+constexpr std::array<const char*, 3> kLambdaLabels = {"0", "0.5", "1"};
+// The ordering HMBC is added to: P4's shipped choice, 13C + 2 x HSQC with B2.
+constexpr double kBaseHsqcWeight = 2.0;
+
+// What part C orders a candidate by after its carbon-fit tier: the base score, and its HMBC
+// score at each lambda (none when no cross peak was counted).
+struct HmbcKey {
+    int tier = 0;
+    double base = 0;
+    std::array<std::optional<double>, 3> hmbc{};
+};
+
+// One ordering: the tier, then base_weight x base + hmbc_weight x the HMBC score at
+// kLambdas[lambda] (0 for a candidate without one), then the base when `base_breaks_ties`.
+struct HmbcOrdering {
+    std::string name;
+    double base_weight = 0;
+    double hmbc_weight = 0;
+    std::size_t lambda = 0;
+    bool base_breaks_ties = false;
+};
+
+constexpr std::size_t kP5TierAlone = 0;
+constexpr std::size_t kP5Base = 1;
+constexpr std::size_t kP5HmbcAlone = 2;  // + the lambda's index
+constexpr std::size_t kP5FirstCombined = 5;
+
+// Part C's orderings, in the order the choice breaks ties: the tier alone, the base, HMBC
+// alone at each lambda, then base + v x HMBC for v of 0.5, 1 and 2 and each lambda.
+std::vector<HmbcOrdering> p5_orderings() {
+    std::vector<HmbcOrdering> orderings = {
+        {
+            .name = "carbon-fit tier alone",
+            .base_weight = 0,
+            .hmbc_weight = 0,
+            .lambda = 0,
+            .base_breaks_ties = false,
+        },
+        {
+            .name = "13C + 2 x HSQC, B2",
+            .base_weight = 1,
+            .hmbc_weight = 0,
+            .lambda = 0,
+            .base_breaks_ties = false,
+        },
+    };
+    for (std::size_t lambda = 0; lambda < kLambdas.size(); ++lambda) {
+        std::string name = "HMBC alone, lambda ";
+        name.append(kLambdaLabels[lambda]).append(" (ties by the base)");
+        orderings.push_back({
+            .name = std::move(name),
+            .base_weight = 0,
+            .hmbc_weight = 1,
+            .lambda = lambda,
+            .base_breaks_ties = true,
+        });
+    }
+    const std::array<std::pair<double, const char*>, 3> weights = {
+        std::pair{0.5, "0.5"},
+        std::pair{1.0, "1"},
+        std::pair{2.0, "2"},
+    };
+    for (const auto& [v, label] : weights) {
+        for (std::size_t lambda = 0; lambda < kLambdas.size(); ++lambda) {
+            std::string name = "13C + 2 x HSQC + ";
+            name.append(label).append(" x HMBC, lambda ").append(kLambdaLabels[lambda]);
+            orderings.push_back({
+                .name = std::move(name),
+                .base_weight = 1,
+                .hmbc_weight = v,
+                .lambda = lambda,
+                .base_breaks_ties = false,
+            });
+        }
+    }
+    return orderings;
+}
+
+// C-H2's HMBC-alone ordering (the method's Changes): the HMBC score with no tie-break.
+HmbcOrdering hmbc_alone_untied(std::size_t lambda) {
+    return {
+        .name = std::string{"HMBC alone, lambda "} + kLambdaLabels[lambda],
+        .base_weight = 0,
+        .hmbc_weight = 1,
+        .lambda = lambda,
+        .base_breaks_ties = false,
+    };
+}
+
+using HmbcSortKey = std::tuple<int, double, double>;
+
+HmbcSortKey hmbc_sort_key(const HmbcKey& key, const HmbcOrdering& ordering) {
+    const double hmbc = key.hmbc[ordering.lambda].value_or(0.0);
+    return {key.tier, (ordering.base_weight * key.base) + (ordering.hmbc_weight * hmbc),
+            ordering.base_breaks_ties ? key.base : 0.0};
+}
+
+// The true structure's rank: of its candidates (`truth`, indices into `keys`) the one ordered
+// last stands for it; every other candidate ordered before it counts ahead, and each one tied
+// with it counts a whole place (worst case) or half a place (`mid`, a mid-rank).
+double p5_rank(const std::vector<HmbcKey>& keys, const std::vector<std::size_t>& truth,
+               const HmbcOrdering& ordering, bool mid) {
+    std::size_t mine = truth.front();
+    for (const auto i : truth) {
+        mine = hmbc_sort_key(keys[i], ordering) > hmbc_sort_key(keys[mine], ordering) ? i : mine;
+    }
+    const auto me = hmbc_sort_key(keys[mine], ordering);
+    double rank = 1;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (i == mine) {
+            continue;
+        }
+        const auto other = hmbc_sort_key(keys[i], ordering);
+        if (other < me) {
+            rank += 1;
+        } else if (other == me) {
+            rank += mid ? 0.5 : 1.0;
+        }
+    }
+    return rank;
+}
+
+// The two-sided exact sign test's p for `better` against `worse` (ties already dropped): twice
+// the binomial(n, 1/2) probability of a count no larger than the smaller one, at most 1.
+double sign_test_p(std::size_t better, std::size_t worse) {
+    const std::size_t n = better + worse;
+    const std::size_t k = std::min(better, worse);
+    double term = std::pow(0.5, static_cast<double>(n));
+    double tail = 0;
+    for (std::size_t i = 0; i <= k; ++i) {
+        tail += term;
+        term = term * static_cast<double>(n - i) / static_cast<double>(i + 1);
+    }
+    return std::min(1.0, 2.0 * tail);
+}
+
+// Case by case from `before` to `after` (lower is better), with the sign test's p.
+template <typename Rank>
+std::string paired_with_p(const std::vector<Rank>& before, const std::vector<Rank>& after) {
+    std::size_t better = 0;
+    std::size_t worse = 0;
+    for (std::size_t i = 0; i < before.size() && i < after.size(); ++i) {
+        better += after[i] < before[i] ? 1U : 0U;
+        worse += after[i] > before[i] ? 1U : 0U;
+    }
+    std::ostringstream out;
+    out << better << " better, " << before.size() - better - worse << " same, " << worse
+        << " worse (sign test p = " << std::setprecision(2) << sign_test_p(better, worse) << ")";
+    return out.str();
+}
+
+// Whether every coordinate lies inside io's shift windows (the method's reader-window rule).
+bool inside_reader_windows(const std::vector<CarbonAssignment>& carbon,
+                           const std::vector<arise::io::CorrelationPeak>& hsqc,
+                           const std::vector<arise::io::CorrelationPeak>& hmbc) {
+    const auto carbon_ok = [](arise::core::Ppm c) {
+        return c.value() >= arise::io::kMinCarbonShift.value() &&
+               c.value() <= arise::io::kMaxCarbonShift.value();
+    };
+    const auto peak_ok = [&](const arise::io::CorrelationPeak& peak) {
+        return carbon_ok(peak.carbon) &&
+               peak.proton.value() >= arise::io::kMinProtonShift.value() &&
+               peak.proton.value() <= arise::io::kMaxProtonShift.value();
+    };
+    return std::all_of(carbon.begin(), carbon.end(),
+                       [&](const CarbonAssignment& peak) { return carbon_ok(peak.shift); }) &&
+           std::all_of(hsqc.begin(), hsqc.end(), peak_ok) &&
+           std::all_of(hmbc.begin(), hmbc.end(), peak_ok);
+}
+
+// A case ready to rank: what P4 part C ranks, plus the HMBC cross peaks' partners, and which
+// of the given tables score it.
+struct HmbcCase {
+    HsqcCase spectra;
+    std::size_t cross_peaks = 0;
+    std::size_t partnered = 0;  // cross peaks with both an HSQC and a 13C partner
+    std::vector<arise::hmbc::CrossPeakPartners> partners;
+    std::size_t tables = 0;
+};
+
+// Cases that could not be ranked, by reason.
+struct HmbcSkips {
+    std::size_t no_hmbc_list = 0;
+    std::size_t no_other_spectra = 0;  // no 13C or HSQC list, or no 13C or 1H record
+    std::size_t partly_assigned = 0;   // a carbon, or an H on carbon, without an assigned shift
+    std::size_t unreadable = 0;
+    std::size_t no_snapshot = 0;
+    std::size_t outside_windows = 0;
+    std::size_t truth_missing = 0;
+    std::size_t several_truths = 0;  // ranked, but with more than one true candidate
+};
+
+std::optional<HmbcCase> with_hmbc(HsqcCase spectra,
+                                  const std::vector<arise::io::CorrelationPeak>& hmbc,
+                                  std::size_t tables, HmbcSkips& skips) {
+    if (!inside_reader_windows(spectra.carbon, spectra.hsqc, hmbc)) {
+        ++skips.outside_windows;
+        return std::nullopt;
+    }
+    auto partners = arise::hmbc::find_partners(hmbc, spectra.hsqc, spectra.carbon);
+    if (!partners) {
+        ADD_FAILURE() << spectra.id << ": " << partners.error().message;
+        return std::nullopt;
+    }
+    const auto partnered = static_cast<std::size_t>(
+        std::count_if(partners.value().begin(), partners.value().end(),
+                      [](const auto& p) { return !p.hsqc.empty() && !p.carbon.empty(); }));
+    return HmbcCase{
+        .spectra = std::move(spectra),
+        .cross_peaks = hmbc.size(),
+        .partnered = partnered,
+        .partners = std::move(partners).value(),
+        .tables = tables,
+    };
+}
+
+// A BMRB case with an HMBC list, as P4 part C reads its other lists.
+std::optional<HmbcCase> bmrb_hmbc_case(const arise::test::BmrbCase& one,
+                                       const std::set<std::string, std::less<>>& formulas,
+                                       HmbcSkips& skips) {
+    const auto hmbc = listed_cross_peaks(one, "HMBC");
+    if (hmbc.empty()) {
+        ++skips.no_hmbc_list;
+        return std::nullopt;
+    }
+    CaseSkips p4;
+    auto spectra = hsqc_case(one, formulas, p4);
+    if (!spectra) {
+        skips.no_other_spectra += p4.no_carbon_list + p4.no_hsqc_list;
+        skips.unreadable += p4.unreadable;
+        skips.no_snapshot += p4.no_snapshot;
+        return std::nullopt;
+    }
+    return with_hmbc(std::move(*spectra), hmbc, 0, skips);
+}
+
+// The shift records of `records` by ID.
+std::map<long long, const arise::tools::ShiftRecord*> by_id(
+    const std::vector<arise::tools::ShiftRecord>& records) {
+    std::map<long long, const arise::tools::ShiftRecord*> found;
+    for (const auto& record : records) {
+        found.emplace(record.id, &record);
+    }
+    return found;
+}
+
+const arise::tools::ShiftRecord* same_record(
+    const std::map<long long, const arise::tools::ShiftRecord*>& records,
+    const arise::test::HmbcRecord& record) {
+    const auto found = records.find(record.id);
+    return found != records.end() && found->second->smiles == record.smiles ? found->second
+                                                                            : nullptr;
+}
+
+// An nmrshiftdb2 record with an HMBC list: its assigned 13C shifts as peaks without types, an
+// HSQC rebuilt from its assigned 1H and 13C shifts, and its HMBC cross peaks. Odd IDs tune;
+// tables[p] are built from the records of ID parity p, so a record is scored by the other
+// parity's tables.
+std::optional<HmbcCase> nmrshiftdb_hmbc_case(
+    const arise::test::HmbcRecord& record,
+    const std::map<long long, const arise::tools::ShiftRecord*>& carbons,
+    const std::map<long long, const arise::tools::ShiftRecord*>& protons,
+    const std::set<std::string, std::less<>>& formulas, HmbcSkips& skips) {
+    const auto* carbon = same_record(carbons, record);
+    const auto* proton = same_record(protons, record);
+    if (carbon == nullptr || proton == nullptr) {
+        ++skips.no_other_spectra;
+        return std::nullopt;
+    }
+    auto molecule = arise::chem::parse_smiles(record.smiles);
+    if (!molecule || molecule.value().atoms().size() != carbon->shifts.size()) {
+        ++skips.unreadable;
+        return std::nullopt;
+    }
+    const auto peaks = observed_peaks(molecule.value(), *carbon);
+    auto hsqc = rebuilt_hsqc(molecule.value(), *carbon, *proton);
+    if (!peaks || !hsqc || hsqc->empty()) {
+        ++skips.partly_assigned;
+        return std::nullopt;
+    }
+    auto counts = composition(molecule.value());
+    const auto formula = hill_formula(counts);
+    if (!formula || !formulas.contains(*formula)) {
+        ++skips.no_snapshot;
+        return std::nullopt;
+    }
+    std::vector<arise::io::CorrelationPeak> hmbc;
+    hmbc.reserve(record.peaks.size());
+    for (const auto& peak : record.peaks) {
+        hmbc.push_back({
+            .proton = arise::core::Ppm{peak.h_shift},
+            .carbon = arise::core::Ppm{peak.c_shift},
+            .intensity = std::nullopt,
+        });
+    }
+    auto structure = structure_of(molecule.value());
+    HsqcCase spectra{
+        .id = "nmrshiftdb2 " + std::to_string(record.id),
+        .tuning = record.id % 2 == 1,
+        .formula = *formula,
+        .molecule = std::move(molecule).value(),
+        .composition = std::move(counts),
+        .structure = std::move(structure),
+        .carbon = without_dept(*peaks),
+        .hsqc = std::move(*hsqc),
+    };
+    return with_hmbc(std::move(spectra), hmbc, static_cast<std::size_t>(1 - (record.id % 2)),
+                     skips);
+}
+
+// One candidate's key: its tier, the base from the same 13C and HSQC (B2) scores whose pairings
+// score_hmbc reads, and its HMBC score at each lambda.
+HmbcKey hmbc_key(const arise::chem::Molecule& molecule, const HmbcCase& one,
+                 const ScoringTables& tables) {
+    const double cap = arise::predict::ScoreOptions{}.cap;
+    HmbcKey key{.tier = 0, .base = cap * (1 + kBaseHsqcWeight), .hmbc = {}};
+    const arise::chem::Perception perception{molecule};
+    const auto fit = arise::filter::check_carbon_fit(molecule, perception, one.spectra.carbon);
+    if (!fit) {
+        ADD_FAILURE() << fit.error().message;
+        return key;
+    }
+    key.tier = static_cast<int>(fit.value().verdict.tier);
+    const auto& classes = fit.value().most_classes;
+    const auto carbon = arise::predict::score_carbons(molecule, perception, classes,
+                                                      one.spectra.carbon, *tables.carbon);
+    arise::predict::HsqcScoreOptions options;
+    options.fit_carbon_offset = true;  // B2
+    const auto hsqc = arise::predict::score_hsqc(molecule, perception, classes, one.spectra.hsqc,
+                                                 *tables.carbon, *tables.proton, options);
+    if (!carbon || !hsqc) {
+        ADD_FAILURE() << one.spectra.id << ": a 13C or HSQC score failed";
+        return key;
+    }
+    key.base = carbon.value().score + (kBaseHsqcWeight * hsqc.value().score);
+    for (std::size_t lambda = 0; lambda < kLambdas.size(); ++lambda) {
+        arise::predict::HmbcScoreOptions hmbc_options;
+        hmbc_options.four_bond = kLambdas[lambda];
+        const auto hmbc = arise::predict::score_hmbc(molecule, carbon.value(), hsqc.value(),
+                                                     one.partners, hmbc_options);
+        if (!hmbc) {
+            ADD_FAILURE() << one.spectra.id << ": " << hmbc.error().message;
+            continue;
+        }
+        key.hmbc[lambda] = hmbc.value().score;
+    }
+    return key;
+}
+
+// One ranked case: worst-case ranks under every ordering of p5_orderings(), and C-H2's
+// mid-ranks (the tier alone, then HMBC alone untied at each lambda).
+struct HmbcCaseRanks {
+    std::string id;
+    bool tuning = false;
+    std::string formula;
+    std::size_t candidates = 0;
+    std::size_t cross_peaks = 0;
+    std::size_t partnered = 0;
+    bool truth_scored = false;  // whether the true structure has an HMBC score
+    std::vector<std::size_t> ranks;
+    std::array<double, 4> mid{};
+};
+
+std::optional<HmbcCaseRanks> rank_hmbc_case(
+    const HmbcCase& one, const std::vector<Candidate>& candidates,
+    const std::vector<std::vector<std::uint64_t>>& structures, const ScoringTables& tables,
+    const std::vector<HmbcOrdering>& orderings, HmbcSkips& skips) {
+    std::vector<HmbcKey> keys;
+    std::vector<std::size_t> truth;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].composition != one.spectra.composition) {
+            continue;
+        }
+        if (structures[i] == one.spectra.structure) {
+            truth.push_back(keys.size());
+        }
+        keys.push_back(hmbc_key(candidates[i].molecule, one, tables));
+    }
+    if (truth.empty()) {
+        ++skips.truth_missing;
+        return std::nullopt;
+    }
+    skips.several_truths += truth.size() > 1 ? 1U : 0U;
+    HmbcCaseRanks ranked{
+        .id = one.spectra.id,
+        .tuning = one.spectra.tuning,
+        .formula = one.spectra.formula,
+        .candidates = keys.size(),
+        .cross_peaks = one.cross_peaks,
+        .partnered = one.partnered,
+        .truth_scored = std::all_of(truth.begin(), truth.end(),
+                                    [&](std::size_t i) { return keys[i].hmbc[0].has_value(); }),
+        .ranks = {},
+        .mid = {},
+    };
+    for (const auto& ordering : orderings) {
+        ranked.ranks.push_back(static_cast<std::size_t>(p5_rank(keys, truth, ordering, false)));
+    }
+    ranked.mid[0] = p5_rank(keys, truth, orderings[kP5TierAlone], true);
+    for (std::size_t lambda = 0; lambda < kLambdas.size(); ++lambda) {
+        ranked.mid[1 + lambda] = p5_rank(keys, truth, hmbc_alone_untied(lambda), true);
+    }
+    return ranked;
+}
+
+// Ranks every case, formula by formula, reading each snapshot answer once; with a
+// `formula_limit`, only that many formulas.
+std::vector<HmbcCaseRanks> rank_hmbc_cases(const std::vector<HmbcCase>& cases,
+                                           const std::string& dir,
+                                           const std::vector<ScoringTables>& tables,
+                                           const std::vector<HmbcOrdering>& orderings,
+                                           std::size_t formula_limit, HmbcSkips& skips) {
+    std::map<std::string, std::vector<const HmbcCase*>, std::less<>> by_formula;
+    for (const auto& one : cases) {
+        by_formula[one.spectra.formula].push_back(&one);
+    }
+    std::vector<HmbcCaseRanks> ranked;
+    std::size_t done = 0;
+    for (const auto& [formula, mine] : by_formula) {
+        if (formula_limit > 0 && done++ >= formula_limit) {
+            break;
+        }
+        std::string path = dir;
+        path.append("/csv/").append(formula).append(".csv");
+        const auto csv = read_text_file(path);
+        EXPECT_FALSE(csv.empty()) << "no snapshot answer for " << formula;
+        const auto candidates = imported_candidates(csv);
+        std::vector<std::vector<std::uint64_t>> structures;
+        structures.reserve(candidates.size());
+        for (const auto& candidate : candidates) {
+            structures.push_back(structure_of(candidate.molecule));
+        }
+        for (const auto* one : mine) {
+            auto ranks =
+                rank_hmbc_case(*one, candidates, structures, tables[one->tables], orderings, skips);
+            if (ranks) {
+                ranked.push_back(std::move(*ranks));
+            }
+        }
+    }
+    return ranked;
+}
+
+// The combined ordering the tuning half chooses (the method's rule): the lowest median rank,
+// then more ranked first, then the earlier listed (smaller v, then smaller lambda).
+std::size_t chosen_p5_ordering(const std::vector<HmbcCaseRanks>& cases,
+                               const std::vector<HmbcOrdering>& orderings) {
+    std::size_t best = kP5FirstCombined;
+    std::pair<std::size_t, long long> best_key{};
+    for (std::size_t i = kP5FirstCombined; i < orderings.size(); ++i) {
+        const auto [median, first] = median_and_first(ranks_under(cases, true, i));
+        const std::pair<std::size_t, long long> key{median, -static_cast<long long>(first)};
+        if (i == kP5FirstCombined || key < best_key) {
+            best = i;
+            best_key = key;
+        }
+    }
+    return best;
+}
+
+std::vector<double> mid_ranks_under(const std::vector<HmbcCaseRanks>& cases, bool tuning,
+                                    std::size_t which) {
+    std::vector<double> ranks;
+    for (const auto& one : cases) {
+        if (one.tuning == tuning) {
+            ranks.push_back(one.mid[which]);
+        }
+    }
+    return ranks;
+}
+
+void write_hmbc_case_ranks(const std::vector<HmbcCaseRanks>& cases,
+                           const std::vector<HmbcOrdering>& orderings, const std::string& path,
+                           std::string_view set) {
+    std::ofstream out(path);
+    out << "# P5 part C, " << set
+        << ": the true structure's worst-case rank per case and ordering, then C-H2's "
+           "mid-ranks (docs/methods/p5_hmbc.md).\n"
+           "case\thalf\tformula\tcandidates\tcross peaks\twith both partners\ttruth has an "
+           "HMBC score";
+    for (const auto& ordering : orderings) {
+        out << '\t' << ordering.name;
+    }
+    out << "\tmid-rank: carbon-fit tier alone";
+    for (const auto* label : kLambdaLabels) {
+        out << "\tmid-rank: HMBC alone, lambda " << label;
+    }
+    out << '\n';
+    for (const auto& one : cases) {
+        out << one.id << '\t' << (one.tuning ? "tuning" : "held-out") << '\t' << one.formula << '\t'
+            << one.candidates << '\t' << one.cross_peaks << '\t' << one.partnered << '\t'
+            << (one.truth_scored ? "yes" : "no");
+        for (const auto rank : one.ranks) {
+            out << '\t' << rank;
+        }
+        for (const auto rank : one.mid) {
+            out << '\t' << rank;
+        }
+        out << '\n';
+    }
+    EXPECT_TRUE(out.good()) << path;
+}
+
+void print_hmbc_results(const std::vector<HmbcCaseRanks>& ranked,
+                        const std::vector<HmbcOrdering>& orderings, std::size_t chosen,
+                        std::string_view set) {
+    std::cout << "[ " << set << " ] tuning half (odd):\n";
+    for (std::size_t i = 0; i < orderings.size(); ++i) {
+        std::cout << "  " << orderings[i].name << ": " << rank_summary(ranks_under(ranked, true, i))
+                  << "\n";
+    }
+    const std::size_t lambda = orderings[chosen].lambda;
+    std::cout << "[ " << set << " ] chosen on the tuning half: " << orderings[chosen].name << "\n[ "
+              << set << " ] held-out half (even):\n";
+    for (const auto i : {kP5TierAlone, kP5Base, kP5HmbcAlone + lambda, chosen}) {
+        std::cout << "  " << orderings[i].name << ": "
+                  << rank_summary(ranks_under(ranked, false, i)) << "\n";
+    }
+    std::size_t unscored = 0;
+    std::size_t no_partnered = 0;
+    for (const auto& one : ranked) {
+        unscored += !one.tuning && !one.truth_scored ? 1U : 0U;
+        no_partnered += !one.tuning && one.partnered == 0 ? 1U : 0U;
+    }
+    std::cout << "  C-H1, " << orderings[kP5Base].name << " -> " << orderings[chosen].name << ": "
+              << paired_with_p(ranks_under(ranked, false, kP5Base),
+                               ranks_under(ranked, false, chosen))
+              << "\n  C-H2 (mid-ranks), carbon-fit tier alone -> " << hmbc_alone_untied(lambda).name
+              << ": "
+              << paired_with_p(mid_ranks_under(ranked, false, 0),
+                               mid_ranks_under(ranked, false, 1 + lambda))
+              << "\n  held-out cases whose true structure has no HMBC score: " << unscored
+              << "; with no cross peak that has both partners: " << no_partnered << "\n";
+}
+
+// Ranks one set's cases and prints its report; with `dry`, only that many formulas and
+// counts without ranks. ARISE_P5_OUT_DIR=<dir> also writes every case's ranks to <dir>/<file>.
+void hmbc_set_report(std::string_view set, const std::vector<HmbcCase>& cases, HmbcSkips skips,
+                     std::size_t total, const std::string& dir,
+                     const std::vector<ScoringTables>& tables, std::size_t dry,
+                     const std::string& file) {
+    const auto orderings = p5_orderings();
+    const auto ranked = rank_hmbc_cases(cases, dir, tables, orderings, dry, skips);
+    const auto tuning = static_cast<std::size_t>(std::count_if(
+        ranked.begin(), ranked.end(), [](const HmbcCaseRanks& c) { return c.tuning; }));
+    std::cout << "[ " << set << " ] " << total << " records; ranked " << ranked.size() << " ("
+              << tuning << " tuning, " << ranked.size() - tuning
+              << " held out); not ranked: " << skips.no_hmbc_list << " no HMBC list, "
+              << skips.no_other_spectra << " no 13C or HSQC (or 1H) data, " << skips.partly_assigned
+              << " partly assigned, " << skips.unreadable << " structure not read, "
+              << skips.no_snapshot << " formula without a snapshot, " << skips.outside_windows
+              << " a list outside the reader windows, " << skips.truth_missing
+              << " true structure not among the cleaned candidates; " << skips.several_truths
+              << " ranked with several true candidates\n";
+    if (dry > 0) {
+        return;
+    }
+    ASSERT_GT(tuning, 0U);
+    ASSERT_GT(ranked.size(), tuning);
+    if (const char* out = std::getenv("ARISE_P5_OUT_DIR")) {  // NOLINT(concurrency-mt-unsafe)
+        write_hmbc_case_ranks(ranked, orderings, std::string{out} + "/" + file, set);
+    }
+    print_hmbc_results(ranked, orderings, chosen_p5_ordering(ranked, orderings), set);
+}
+
+// BMRB: the shipped configuration of P4 part C2 (the 13C extract filled from the NMRexp labels,
+// and the 1H table), every table without BMRB structures.
+void run_bmrb_hmbc(const std::string& dir, const std::set<std::string, std::less<>>& formulas,
+                   std::size_t dry) {
+    const auto& all = arise::test::bmrb_cases();
+    const auto excluded = bmrb_structures(all);
+    std::size_t unused = 0;
+    const auto base = train_from(extract_records(), std::nullopt, excluded, unused);
+    const auto filler = train_from(nmrexp_label_records(), std::nullopt, excluded, unused);
+    const auto carbon = base.table.filled_from(filler.table);
+    const auto proton = train_from(proton_records(), std::nullopt, excluded, unused);
+    HmbcSkips skips;
+    std::vector<HmbcCase> cases;
+    for (const auto& one : all) {
+        auto ready = bmrb_hmbc_case(one, formulas, skips);
+        if (ready) {
+            cases.push_back(std::move(*ready));
+        }
+    }
+    hmbc_set_report("P5 part C, BMRB", cases, skips, all.size(), dir,
+                    {{.carbon = &carbon, .proton = &proton.table}}, dry, "bmrb_cases.tsv");
+}
+
+// nmrshiftdb2: two-fold tables by ID parity, the 13C folds filled from the NMRexp labels as the
+// shipped table is; every table leaves out every structure of the set.
+void run_nmrshiftdb_hmbc(const std::string& dir, const std::set<std::string, std::less<>>& formulas,
+                         std::size_t dry) {
+    const auto& records = arise::test::nmrshiftdb_hmbc_records();
+    Structures excluded;
+    for (const auto& record : records) {
+        const auto molecule = arise::chem::parse_smiles(record.smiles);
+        if (molecule) {
+            excluded.insert(structure_of(molecule.value()));
+        }
+    }
+    std::size_t unused = 0;
+    const auto filler = train_from(nmrexp_label_records(), std::nullopt, excluded, unused);
+    const std::array<arise::predict::ShiftTable, 2> carbon = {
+        train_from(extract_records(), 0, excluded, unused).table.filled_from(filler.table),
+        train_from(extract_records(), 1, excluded, unused).table.filled_from(filler.table),
+    };
+    const std::array<Trained, 2> proton = {
+        train_from(proton_records(), 0, excluded, unused),
+        train_from(proton_records(), 1, excluded, unused),
+    };
+    const auto carbons = by_id(extract_records());
+    const auto protons = by_id(proton_records());
+    HmbcSkips skips;
+    std::vector<HmbcCase> cases;
+    for (const auto& record : records) {
+        auto ready = nmrshiftdb_hmbc_case(record, carbons, protons, formulas, skips);
+        if (ready) {
+            cases.push_back(std::move(*ready));
+        }
+    }
+    std::vector<ScoringTables> tables;
+    tables.reserve(carbon.size());
+    for (std::size_t parity = 0; parity < 2; ++parity) {
+        tables.push_back({.carbon = &carbon[parity], .proton = &proton[parity].table});
+    }
+    hmbc_set_report("P5 part C, nmrshiftdb2", cases, skips, records.size(), dir, tables, dry,
+                    "nmrshiftdb2_cases.tsv");
+}
+#endif
+
+// A report, not a check (P5 part C, docs/methods/p5_hmbc.md, every detail fixed before any
+// result): the true structure's rank among its formula's PubChem candidates (snapshot release
+// pubchem-snapshots-2026-12-10), ordered by the carbon-fit tier, then the base (13C + 2 x HSQC,
+// B2), HMBC alone, or base + v x HMBC; v and lambda are chosen on each set's odd half and
+// scored once on its even half. Two primary sets: BMRB cases with an HMBC list, and the
+// nmrshiftdb2 HMBC records (two-fold tables, HSQC rebuilt from assignments).
+// Needs the unpacked release: ARISE_SNAPSHOT_DIR=<dir> (see .github/workflows/p5-hmbc-ranking.yml),
+// skipped without it. ARISE_P5_OUT_DIR=<dir> also writes every case's ranks;
+// ARISE_P5_DRY_FORMULAS=<n> ranks the first n formulas of each set and prints counts only.
+TEST(CarbonFitReference, DISABLED_HmbcRankingPartC) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the snapshot release";
+#else
+    const char* dir_text = std::getenv("ARISE_SNAPSHOT_DIR");  // NOLINT(concurrency-mt-unsafe)
+    if (dir_text == nullptr) {
+        GTEST_SKIP() << "set ARISE_SNAPSHOT_DIR to the unpacked snapshot release";
+    }
+    const std::string dir{dir_text};
+    const auto formulas = snapshot_formulas(dir);
+    ASSERT_FALSE(formulas.empty()) << "no manifest in " << dir;
+    const std::size_t dry = env_count("ARISE_P5_DRY_FORMULAS");
+    run_bmrb_hmbc(dir, formulas, dry);
+    run_nmrshiftdb_hmbc(dir, formulas, dry);
+#endif
+}
+
+// ---- P5 part C, checks of the ranking helpers (docs/methods/p5_hmbc.md) --------------------
+
+// The orderings are the method's: the tier alone, the base (P4's shipped 13C + 2 x HSQC, B2),
+// HMBC alone at each lambda (ties broken by the base), then base + v x HMBC over the grid,
+// smaller v first, then smaller lambda, which is the tie-break order of the choice.
+TEST(CarbonFitReference, P5OrderingsAreTheMethodsGrid) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the P5 part C report runs natively";
+#else
+    EXPECT_EQ(kLambdas, (std::array{0.0, 0.5, 1.0}));
+    const auto orderings = p5_orderings();
+    std::vector<std::tuple<std::string, double, double, std::size_t, bool>> actual;
+    actual.reserve(orderings.size());
+    for (const auto& o : orderings) {
+        actual.emplace_back(o.name, o.base_weight, o.hmbc_weight, o.lambda, o.base_breaks_ties);
+    }
+    const std::vector<std::tuple<std::string, double, double, std::size_t, bool>> expected = {
+        {"carbon-fit tier alone", 0.0, 0.0, 0, false},
+        {"13C + 2 x HSQC, B2", 1.0, 0.0, 0, false},
+        {"HMBC alone, lambda 0 (ties by the base)", 0.0, 1.0, 0, true},
+        {"HMBC alone, lambda 0.5 (ties by the base)", 0.0, 1.0, 1, true},
+        {"HMBC alone, lambda 1 (ties by the base)", 0.0, 1.0, 2, true},
+        {"13C + 2 x HSQC + 0.5 x HMBC, lambda 0", 1.0, 0.5, 0, false},
+        {"13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5", 1.0, 0.5, 1, false},
+        {"13C + 2 x HSQC + 0.5 x HMBC, lambda 1", 1.0, 0.5, 2, false},
+        {"13C + 2 x HSQC + 1 x HMBC, lambda 0", 1.0, 1.0, 0, false},
+        {"13C + 2 x HSQC + 1 x HMBC, lambda 0.5", 1.0, 1.0, 1, false},
+        {"13C + 2 x HSQC + 1 x HMBC, lambda 1", 1.0, 1.0, 2, false},
+        {"13C + 2 x HSQC + 2 x HMBC, lambda 0", 1.0, 2.0, 0, false},
+        {"13C + 2 x HSQC + 2 x HMBC, lambda 0.5", 1.0, 2.0, 1, false},
+        {"13C + 2 x HSQC + 2 x HMBC, lambda 1", 1.0, 2.0, 2, false},
+    };
+    EXPECT_EQ(actual, expected);
+    EXPECT_EQ((std::array{kP5TierAlone, kP5Base, kP5HmbcAlone, kP5FirstCombined}),
+              (std::array<std::size_t, 4>{0, 1, 2, 5}));
+    const auto untied = hmbc_alone_untied(1);
+    EXPECT_EQ(
+        std::tuple(untied.base_weight, untied.hmbc_weight, untied.lambda, untied.base_breaks_ties),
+        std::tuple(0.0, 1.0, std::size_t{1}, false));
+#endif
+}
+
+// Ranks are worst case (a tie counts ahead of the truth) or, for C-H2, mid-ranks (a tie counts
+// half); a candidate without an HMBC score has an HMBC term of 0.
+TEST(CarbonFitReference, P5RanksWorstCaseOrMidRankWithAMissingHmbcScoreAsZero) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the P5 part C report runs natively";
+#else
+    const std::vector<HmbcKey> keys = {
+        {.tier = 0, .base = 3.0, .hmbc = {0.0, 0.0, 0.0}},
+        {.tier = 0, .base = 1.0, .hmbc = {4.0, 6.0, 8.0}},
+        {.tier = 0, .base = 2.0, .hmbc = {std::nullopt, std::nullopt, std::nullopt}},
+        {.tier = 1, .base = 0.5, .hmbc = {0.0, 0.0, 0.0}},
+    };
+    const auto o = p5_orderings();
+    // Base: 3, 1, 2 in tier 0.
+    EXPECT_EQ(p5_rank(keys, {0}, o[kP5Base], false), 3.0);
+    EXPECT_EQ(p5_rank(keys, {3}, o[kP5Base], false), 4.0);  // the tier comes first
+    // Base + 0.5 x HMBC at lambda 0: 3, 3, 2 (no HMBC score counts as 0).
+    EXPECT_EQ(p5_rank(keys, {1}, o[kP5FirstCombined], false), 3.0);
+    EXPECT_EQ(p5_rank(keys, {1}, o[kP5FirstCombined], true), 2.5);
+    // Base + 2 x HMBC at lambda 1: 3, 17, 2.
+    EXPECT_EQ(p5_rank(keys, {1}, o[kP5FirstCombined + 8], false), 3.0);
+    // HMBC alone at lambda 0, ties broken by the base: candidate 2 (0, then 2) before 0.
+    EXPECT_EQ(p5_rank(keys, {0}, o[kP5HmbcAlone], false), 2.0);
+    // C-H2: HMBC alone without a tie-break, mid-ranks: candidates 0 and 2 share places 1-2.
+    EXPECT_EQ(p5_rank(keys, {0}, hmbc_alone_untied(0), true), 1.5);
+    EXPECT_EQ(p5_rank(keys, {1}, hmbc_alone_untied(2), true), 3.0);
+    // The tier alone, mid-ranks: three candidates share tier 0.
+    EXPECT_EQ(p5_rank(keys, {0}, o[kP5TierAlone], true), 2.0);
+    EXPECT_EQ(p5_rank(keys, {0}, o[kP5TierAlone], false), 3.0);
+    EXPECT_EQ(p5_rank(keys, {3}, o[kP5TierAlone], true), 4.0);
+    // Of several true candidates, the one ordered last stands for the truth.
+    EXPECT_EQ(p5_rank(keys, {1, 2}, o[kP5Base], false), 2.0);
+#endif
+}
+
+// The tuning half chooses by median rank, then more ranked first, then the order listed
+// (smaller v, then smaller lambda); held-out cases never count.
+TEST(CarbonFitReference, P5ChoosesByMedianThenFirstThenSmallerVThenSmallerLambda) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the P5 part C report runs natively";
+#else
+    const auto orderings = p5_orderings();
+    constexpr std::size_t kGrid = 9;
+    ASSERT_EQ(orderings.size(), kP5FirstCombined + kGrid);
+    const auto cases_with = [&](const std::vector<std::vector<std::size_t>>& combined) {
+        std::vector<HmbcCaseRanks> cases;
+        for (std::size_t c = 0; c < 3; ++c) {
+            HmbcCaseRanks one;
+            one.id = std::to_string(c);
+            one.tuning = true;
+            one.ranks.assign(kP5FirstCombined, 9);
+            for (const auto& ranks : combined) {
+                one.ranks.push_back(ranks[c]);
+            }
+            cases.push_back(std::move(one));
+        }
+        HmbcCaseRanks held;
+        held.id = "held";
+        held.ranks.assign(kP5FirstCombined + kGrid, 1);
+        held.ranks[kP5FirstCombined] = 100;
+        cases.push_back(std::move(held));
+        return cases;
+    };
+    const std::vector<std::size_t> five = {5, 5, 5};
+    // The lowest median wins.
+    EXPECT_EQ(
+        chosen_p5_ordering(cases_with({five, five, five, five, five, {3, 4, 9}, five, five, five}),
+                           orderings),
+        kP5FirstCombined + 5);
+    // Same median: more ranked first wins.
+    EXPECT_EQ(chosen_p5_ordering(
+                  cases_with({{2, 2, 2}, five, five, five, five, five, five, {1, 2, 9}, five}),
+                  orderings),
+              kP5FirstCombined + 7);
+    // Same median and first: the earlier in the list (smaller v, then smaller lambda).
+    EXPECT_EQ(chosen_p5_ordering(
+                  cases_with({five, five, five, five, {1, 2, 3}, five, five, {1, 2, 3}, five}),
+                  orderings),
+              kP5FirstCombined + 4);
+    // All the same: the first, whatever the held-out case says.
+    const std::vector<std::size_t> two = {2, 2, 2};
+    EXPECT_EQ(
+        chosen_p5_ordering(cases_with({two, two, two, two, two, two, two, two, two}), orderings),
+        kP5FirstCombined);
+#endif
+}
+
+// The two-sided exact sign test: twice the binomial(n, 1/2) tail at the smaller count, at most
+// 1 (values from the binomial formula: 2 x 1/1024; 2 x (1 + 6)/64).
+TEST(CarbonFitReference, SignTestIsTheTwoSidedExactBinomial) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the P5 part C report runs natively";
+#else
+    EXPECT_NEAR(sign_test_p(0, 10), 2.0 / 1024.0, 1e-15);
+    EXPECT_NEAR(sign_test_p(10, 0), 2.0 / 1024.0, 1e-15);
+    EXPECT_NEAR(sign_test_p(5, 1), 14.0 / 64.0, 1e-15);
+    EXPECT_EQ(sign_test_p(2, 2), 1.0);
+    EXPECT_EQ(sign_test_p(0, 0), 1.0);
+    EXPECT_EQ(paired_with_p(std::vector<double>{3, 2, 1}, std::vector<double>{1, 2, 4}),
+              "1 better, 1 same, 1 worse (sign test p = 1)");
+#endif
+}
+
+// Part C leaves out a spectrum with a coordinate outside io's shift windows (the method's
+// Changes, part A), as the page would refuse such a list; a coordinate on the edge is inside.
+TEST(CarbonFitReference, P5LeavesOutListsOutsideTheReaderWindows) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the P5 part C report runs natively";
+#else
+    using arise::core::Ppm;
+    using arise::io::CorrelationPeak;
+    const auto peak = [](double h, double c) {
+        return CorrelationPeak{.proton = Ppm{h}, .carbon = Ppm{c}, .intensity = std::nullopt};
+    };
+    const auto carbon = [](double c) {
+        return std::vector<CarbonAssignment>{
+            {.shift = Ppm{c}, .possible = CarbonTypeSet::all()},
+        };
+    };
+    const double h_low = arise::io::kMinProtonShift.value();
+    const double h_high = arise::io::kMaxProtonShift.value();
+    const double c_low = arise::io::kMinCarbonShift.value();
+    const double c_high = arise::io::kMaxCarbonShift.value();
+    const std::vector<CorrelationPeak> fine = {peak(1.0, 20.0)};
+    EXPECT_TRUE(inside_reader_windows(carbon(20.0), fine, fine));
+    EXPECT_TRUE(inside_reader_windows(carbon(c_low), {peak(h_low, c_high)}, {peak(h_high, c_low)}));
+    EXPECT_FALSE(inside_reader_windows(carbon(c_high + 0.5), fine, fine));
+    EXPECT_FALSE(inside_reader_windows(carbon(20.0), {peak(h_high + 0.5, 20.0)}, fine));
+    EXPECT_FALSE(inside_reader_windows(carbon(20.0), fine, {peak(1.0, c_low - 0.5)}));
+    EXPECT_FALSE(inside_reader_windows(carbon(20.0), fine, {peak(h_low - 0.5, 20.0)}));
 #endif
 }
 
