@@ -607,3 +607,17 @@ the release unpacked:
 
     ARISE_SNAPSHOT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
       --gtest_also_run_disabled_tests --gtest_filter='*HsqcRankingPartC*'
+
+**In the engine (2026-12-12).** `pipeline::rank` with a 13C and a 1H table orders candidates
+by tier, then 13C score + 2 × HSQC score with variant B2 (`pipeline::kHsqcWeight`,
+`pipeline::hsqc_options`), whenever the chemist enters an HSQC. The web build ships the 1H
+table as `data/proton_shifts.arst`, written by `arise_self_train_shifts
+--write-extract-table` from all 12,720 records up to radius 4: 1,943,992 bytes, the size
+measured above (sha256 `1b02bb6b…3bb43`). With the 13C table that is 34.1 MB, inside the
+40 MB budget.
+
+One difference from part C is not measured: the page's 13C table is nmrshiftdb2 with its gaps
+filled from NMRexp (P3), while part C used nmrshiftdb2 alone. The filled table lowered the
+13C error and improved the P2b ranking (P3, above), but the weight 2 was chosen with the
+unfilled one. Whether the best weight moves with the filled table is a question for new data,
+with the larger weights in `docs/future_work.md`.

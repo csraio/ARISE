@@ -174,6 +174,28 @@ test("readProtons is null without a 1H spectrum and reads one when given", () =>
   assert.ok(peaks.every((peak) => Number.isInteger(peak.protons)));
 });
 
+test("readHsqc is null without an HSQC and reads pasted and CSV text alike", () => {
+  // Illustrative cross peaks, not measured data: 1H shift, then 13C shift.
+  const pasted = "1H\t13C\n7.28\t128.4\t1\n2.65\t29\t-0.8\n";
+  const csv = "h_ppm,c_ppm,intensity\n7.28,128.4,1\n2.65,29,-0.8\n";
+  assert.equal(engine.readHsqc(pastedSpectra(benchmark)), null);
+  const expected = [
+    { proton: 7.28, carbon: 128.4, intensity: 1 },
+    { proton: 2.65, carbon: 29, intensity: -0.8 },
+  ];
+  const withHsqc = (format, text) => ({ ...pastedSpectra(benchmark), hsqc: { format, text } });
+  assert.deepEqual(engine.readHsqc(withHsqc("pasted", pasted)), expected);
+  assert.deepEqual(engine.readHsqc(withHsqc("csv", csv)), expected);
+  // Pasted text may leave the intensity out, line by line.
+  assert.deepEqual(engine.readHsqc(withHsqc("pasted", "7.28 128.4\n")), [
+    { proton: 7.28, carbon: 128.4, intensity: null },
+  ]);
+  assert.throws(
+    () => engine.readHsqc(withHsqc("pasted", "128.4\t7.28\n")),
+    (error) => error instanceof EngineError && error.code === "OutOfRange" && error.message.startsWith("HSQC spectrum"),
+  );
+});
+
 test("suggest gives 1H evidence for each round-1 window, with its precision", () => {
   const suggestions = engine.suggest(withProtons(roundOneProtonText()), true);
   for (const window of roundOneProtonWindows()) {

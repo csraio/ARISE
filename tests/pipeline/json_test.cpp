@@ -10,6 +10,7 @@
 #include "arise/core/units.hpp"
 #include "arise/filter/groups.hpp"
 #include "arise/filter/proton_groups.hpp"
+#include "arise/io/correlation_csv.hpp"
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
@@ -19,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -248,6 +250,25 @@ TEST(PipelineJson, ProtonPeaksListShiftAndCount) {
     EXPECT_EQ(arise::pipeline::protons_json(std::nullopt), "null");
 }
 
+TEST(PipelineJson, HsqcPeaksListBothShiftsAndTheIntensity) {
+    const std::vector<arise::io::CorrelationPeak> peaks{
+        {
+            .proton = arise::core::Ppm{7.28},
+            .carbon = arise::core::Ppm{128.4},
+            .intensity = -0.8,
+        },
+        {
+            .proton = arise::core::Ppm{2.65},
+            .carbon = arise::core::Ppm{29},
+            .intensity = std::nullopt,
+        },
+    };
+    EXPECT_EQ(arise::pipeline::hsqc_json(peaks),
+              R"([{"proton":7.28,"carbon":128.4,"intensity":-0.8},)"
+              R"({"proton":2.65,"carbon":29,"intensity":null}])");
+    EXPECT_EQ(arise::pipeline::hsqc_json(std::nullopt), "null");
+}
+
 TEST(PipelineJson, Ranking) {
     using arise::test::compound_cid;
     using arise::test::compound_smiles;
@@ -288,11 +309,11 @@ TEST(PipelineJson, Ranking) {
                   std::to_string(first.cid) + R"(,"smiles":")" + acetone + R"(","tier":")" +
                   active + R"(","reasons":[],"notes":["assumes 1 overlapping peak"],)" +
                   R"("assumed_overlaps":1,"environments_fewest":2,"environments_most":2,)" +
-                  R"("prediction":null},)" + R"({"cid":)" + std::to_string(second.cid) +
-                  R"(,"smiles":")" + oxide + R"(","tier":")" + eliminated +
-                  R"(","reasons":["no \"ketone\""],"notes":[],)" +
+                  R"("prediction":null,"hsqc":null,"combined":null},)" + R"({"cid":)" +
+                  std::to_string(second.cid) + R"(,"smiles":")" + oxide + R"(","tier":")" +
+                  eliminated + R"(","reasons":["no \"ketone\""],"notes":[],)" +
                   R"("assumed_overlaps":0,"environments_fewest":0,"environments_most":0,)" +
-                  R"("prediction":null}]})");
+                  R"("prediction":null,"hsqc":null,"combined":null}]})");
 }
 
 // A candidate scored by predicted 13C shifts (ADR 0004) carries its score and, per carbon
@@ -338,7 +359,68 @@ TEST(PipelineJson, RankedCandidateWithAPrediction) {
                   R"("environments_most":0,"prediction":{"score":0.123,"unexplained":1,)"
                   R"("overlaps":0,"groups":[{"atoms":[0,3],"predicted":30.85,"radius":4,)"
                   R"("peak":1,"cost":0.063,"overlap":false},{"atoms":[1],"predicted":null,)"
-                  R"("radius":-1,"peak":0,"cost":1,"overlap":true}]}}]})");
+                  R"("radius":-1,"peak":0,"cost":1,"overlap":true}]},"hsqc":null,)"
+                  R"("combined":null}]})");
+}
+
+// A candidate scored against an HSQC (P4) also carries the HSQC score, the 13C offset
+// subtracted under variant B2, each predicted cross peak (slot) with what it was paired with,
+// and the combined score the ranking used. Illustrative numbers.
+TEST(PipelineJson, RankedCandidateWithAnHsqc) {
+    arise::pipeline::Ranking ranking;
+    ranking.formula = "C3H6O";
+    arise::pipeline::RankedCandidate scored;
+    scored.cid = 180;
+    scored.smiles = arise::test::compound_smiles("Acetone");
+    scored.verdict = {.tier = arise::filter::Tier::Active, .reasons = {}};
+    scored.prediction =
+        arise::predict::CarbonScore{.score = 0.5, .unexplained = 0, .overlaps = 0, .groups = {}};
+    scored.hsqc = arise::predict::HsqcScore{
+        .score = 0.25,
+        .unexplained = 1,
+        .overlaps = 0,
+        .carbon_offset = arise::core::Ppm{-1.5},
+        .slots =
+            {
+                {
+                    .atoms = {0, 3},
+                    .carbon = arise::core::Ppm{30.85},
+                    .proton = arise::core::Ppm{2.1},
+                    .carbon_radius = 4,
+                    .proton_radius = 3,
+                    .second = false,
+                    .peak = 1,
+                    .cost = 0.33333,
+                    .overlap = false,
+                },
+                {
+                    .atoms = {5},
+                    .carbon = std::nullopt,
+                    .proton = std::nullopt,
+                    .carbon_radius = -1,
+                    .proton_radius = -1,
+                    .second = true,
+                    .peak = 0,
+                    .cost = 1,
+                    .overlap = true,
+                },
+            },
+    };
+    scored.combined = 1.0;
+    ranking.candidates = {scored};
+    const std::string active{arise::filter::to_string(arise::filter::Tier::Active)};
+    EXPECT_EQ(to_json(ranking),
+              R"({"formula":"C3H6O","rows":0,"removed":[],"candidates":[{"cid":180,)"
+              R"("smiles":")" +
+                  scored.smiles + R"(","tier":")" + active +
+                  R"(","reasons":[],"notes":[],"assumed_overlaps":0,"environments_fewest":0,)"
+                  R"("environments_most":0,"prediction":{"score":0.5,"unexplained":0,)"
+                  R"("overlaps":0,"groups":[]},"hsqc":{"score":0.25,"unexplained":1,)"
+                  R"("overlaps":0,"carbon_offset":-1.5,"slots":[{"atoms":[0,3],)"
+                  R"("carbon":30.85,"proton":2.1,"carbon_radius":4,"proton_radius":3,)"
+                  R"("second":false,"peak":1,"cost":0.333,"overlap":false},{"atoms":[5],)"
+                  R"("carbon":null,"proton":null,"carbon_radius":-1,"proton_radius":-1,)"
+                  R"("second":true,"peak":0,"cost":1,"overlap":true}]},"combined":1}]})");
 }
 
 TEST(PipelineJson, StructureListsAtomsAndBondsInSmilesOrder) {
