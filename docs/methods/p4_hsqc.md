@@ -242,3 +242,9 @@ a choice made on these cases a second time would be tuned on seen data.
 - **Part C (2026-12-12), after the results:** nothing in the method changed. The results
   section adds a two-sided exact sign test on the paired counts. It was not stated
   beforehand, so it is given only as a description.
+- **Part C2 (2026-12-13), after the results:** nothing in the method changed. The first
+  counts-only run on Actions crashed on a test bug (the NMRexp label text was freed while
+  its records still pointed into it); the fix (`4f7433f`) does not touch what is measured,
+  and the counts-only run was repeated cleanly (locally, under asan) before the real run. The results section
+  adds, as in part C, two-sided exact sign tests given only as a description, and the
+  within-C2 count of 13C alone against the combination.
