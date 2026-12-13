@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PeakEntryError, spectrumFrom, tableToCsv } from "../js/peaks.js";
+import { PeakEntryError, hsqcTableToCsv, spectrumFrom, tableToCsv } from "../js/peaks.js";
 
 const row = (shift, intensity = "") => ({ shift, intensity });
 
@@ -79,6 +79,46 @@ test("spectrumFrom: a DEPT or 1H spectrum may be not recorded; 13C may not", () 
   assert.equal(spectrumFrom({ mode: "none" }, "dept"), null);
   assert.equal(spectrumFrom({ mode: "none" }, "proton"), null);
   assert.throws(() => spectrumFrom({ mode: "none" }, "carbon"), PeakEntryError);
+});
+
+const cross = (proton, carbon, intensity = "") => ({ proton, carbon, intensity });
+
+test("an HSQC table gives the 1H and 13C columns, and an intensity only when every row has one", () => {
+  assert.equal(
+    hsqcTableToCsv([cross("7.28", "128.4"), cross(" 2.65 ", "29")]),
+    "h_ppm,c_ppm\n7.28,128.4\n2.65,29\n",
+  );
+  assert.equal(
+    hsqcTableToCsv([cross("7.28", "128.4", "1"), cross("2.65", "29", "-0.8")]),
+    "h_ppm,c_ppm,intensity\n7.28,128.4,1\n2.65,29,-0.8\n",
+  );
+  assert.throws(() => hsqcTableToCsv([cross("7.28", "128.4", "1"), cross("2.65", "29")]), /row 2/);
+});
+
+test("an HSQC table skips empty rows and refuses a row missing a shift or with a comma", () => {
+  assert.equal(hsqcTableToCsv([cross("", ""), cross("7.28", "128.4")]), "h_ppm,c_ppm\n7.28,128.4\n");
+  assert.throws(
+    () => hsqcTableToCsv([cross("7.28", "")]),
+    (error) => error instanceof PeakEntryError && /row 1/.test(error.message) && /13C/.test(error.message),
+  );
+  assert.throws(
+    () => hsqcTableToCsv([cross("", "128.4")]),
+    (error) => error instanceof PeakEntryError && /row 1/.test(error.message) && /1H/.test(error.message),
+  );
+  assert.throws(() => hsqcTableToCsv([cross("", "", "5")]), /row 1/);
+  assert.throws(() => hsqcTableToCsv([cross("7,28", "128.4")]), /point/);
+});
+
+test("spectrumFrom: an HSQC may be not recorded, pasted, uploaded or typed into its table", () => {
+  assert.equal(spectrumFrom({ mode: "none" }, "hsqc"), null);
+  assert.deepEqual(spectrumFrom({ mode: "paste", text: "7.28 128.4\n" }, "hsqc"), {
+    format: "pasted",
+    text: "7.28 128.4\n",
+  });
+  assert.deepEqual(spectrumFrom({ mode: "table", rows: [cross("7.28", "128.4")] }, "hsqc"), {
+    format: "csv",
+    text: "h_ppm,c_ppm\n7.28,128.4\n",
+  });
 });
 
 test("spectrumFrom: an upload without a file is refused", () => {

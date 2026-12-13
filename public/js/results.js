@@ -21,12 +21,14 @@ function csvField(value) {
 
 /**
  * The ranking as CSV, one row per candidate in rank order; reasons and notes joined by "; ".
- * The score columns are empty for a candidate not scored by predicted 13C shifts.
+ * The score columns are empty for a candidate not scored by predicted 13C shifts, and the
+ * HSQC columns for one not scored against an HSQC.
  */
 export function rankingCsv(ranking) {
   const header =
     "rank,cid,smiles,tier,assumed_overlaps,environments_fewest,environments_most,score," +
-    "unexplained_peaks,overlapping_groups,reasons,notes\n";
+    "unexplained_peaks,overlapping_groups,hsqc_score,unexplained_cross_peaks," +
+    "hsqc_carbon_offset,combined_score,reasons,notes\n";
   return (
     header +
     ranking.candidates
@@ -42,6 +44,10 @@ export function rankingCsv(ranking) {
           c.prediction?.score ?? "",
           c.prediction?.unexplained ?? "",
           c.prediction?.overlaps ?? "",
+          c.hsqc?.score ?? "",
+          c.hsqc?.unexplained ?? "",
+          c.hsqc?.carbon_offset ?? "",
+          c.combined ?? "",
           c.reasons.join("; "),
           c.notes.join("; "),
         ]
@@ -93,6 +99,56 @@ export function pairingRows(candidate, peaks) {
         carbons: g.atoms.length,
         overlap: g.overlap,
         atoms: g.atoms,
+      };
+    });
+}
+
+/**
+ * How well a candidate's predicted HSQC fits the cross peaks (lower scores fit better), with
+ * the 13C shift taken off every cross peak first, or "not scored".
+ */
+export function hsqcText(candidate) {
+  const h = candidate.hsqc;
+  if (h === null || h === undefined) return "not scored";
+  const parts = [`score ${h.score}`];
+  if (h.carbon_offset !== 0) parts.push(`13C shifted by ${h.carbon_offset} ppm`);
+  if (h.unexplained > 0) parts.push(`${counted(h.unexplained, "cross peak", "cross peaks")} unexplained`);
+  if (h.overlaps > 0) parts.push(`${counted(h.overlaps, "group shares", "groups share")} a cross peak`);
+  return parts.join(" · ");
+}
+
+function rounded(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * The HSQC score's pairing of cross peaks with the candidate's carbons, one row per predicted
+ * cross peak (a CH2 group's second one only when it was paired), in the order of the cross
+ * peaks. `crossPeaks` is the HSQC as the engine read it (readHsqc): a slot's `peak` indexes
+ * it. Differences are observed minus predicted, rounded to 0.001 ppm; the 13C one is taken
+ * after the score's 13C shift (carbon_offset) is removed from the observed shift. Bonds out
+ * are how far the tables matched the carbons' surroundings, per nucleus (null if not at all).
+ */
+export function hsqcPairingRows(candidate, crossPeaks) {
+  const h = candidate.hsqc;
+  if (h === null || h === undefined) return [];
+  return [...h.slots]
+    .sort((a, b) => a.peak - b.peak)
+    .map((s) => {
+      const observed = crossPeaks[s.peak];
+      return {
+        observedProton: observed.proton,
+        observedCarbon: observed.carbon,
+        predictedProton: s.proton,
+        predictedCarbon: s.carbon,
+        protonDifference: s.proton === null ? null : rounded(observed.proton - s.proton),
+        carbonDifference: s.carbon === null ? null : rounded(observed.carbon - h.carbon_offset - s.carbon),
+        protonBonds: s.proton_radius < 0 ? null : s.proton_radius,
+        carbonBonds: s.carbon_radius < 0 ? null : s.carbon_radius,
+        carbons: s.atoms.length,
+        second: s.second,
+        overlap: s.overlap,
+        atoms: s.atoms,
       };
     });
 }

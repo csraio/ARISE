@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  hsqcPairingRows,
+  hsqcText,
   pairingRows,
   predictionText,
   pubchemLink,
@@ -39,6 +41,21 @@ const ranking = {
           { atoms: [3], predicted: null, radius: -1, peak: 2, cost: 1, overlap: true },
         ],
       },
+      hsqc: {
+        score: 0.25,
+        unexplained: 1,
+        overlaps: 1,
+        carbon_offset: -1.5,
+        slots: [
+          // prettier-ignore
+          { atoms: [0], carbon: 30.5, proton: 2.1, carbon_radius: 4, proton_radius: 3, second: false, peak: 1, cost: 0.3, overlap: false },
+          // prettier-ignore
+          { atoms: [1, 2], carbon: 128.25, proton: null, carbon_radius: 2, proton_radius: -1, second: false, peak: 0, cost: 1, overlap: false },
+          // prettier-ignore
+          { atoms: [1, 2], carbon: 128.25, proton: 7.0, carbon_radius: 2, proton_radius: 1, second: true, peak: 0, cost: 2, overlap: true },
+        ],
+      },
+      combined: 0.92,
     },
     {
       cid: 2,
@@ -50,6 +67,8 @@ const ranking = {
       environments_fewest: 0,
       environments_most: 0,
       prediction: null,
+      hsqc: null,
+      combined: null,
     },
   ],
 };
@@ -67,9 +86,10 @@ test("rankingCsv has one row per candidate in rank order, quoted where needed", 
   assert.equal(
     rankingCsv(ranking),
     "rank,cid,smiles,tier,assumed_overlaps,environments_fewest,environments_most,score," +
-      "unexplained_peaks,overlapping_groups,reasons,notes\n" +
-      "1,1,first-structure,active,1,3,4,0.42,1,0,,assumes 1 overlapping peak\n" +
-      '2,2,second-structure,eliminated,0,0,0,,,,"lacks ""ketone""; second, reason",\n',
+      "unexplained_peaks,overlapping_groups,hsqc_score,unexplained_cross_peaks," +
+      "hsqc_carbon_offset,combined_score,reasons,notes\n" +
+      "1,1,first-structure,active,1,3,4,0.42,1,0,0.25,1,-1.5,0.92,,assumes 1 overlapping peak\n" +
+      '2,2,second-structure,eliminated,0,0,0,,,,,,,,"lacks ""ketone""; second, reason",\n',
   );
 });
 
@@ -92,6 +112,70 @@ test("pairingRows pairs each observed peak with its predicted carbons, by peak o
     { observed: 77, predicted: null, difference: null, bonds: null, carbons: 1, overlap: true, atoms: [3] },
   ]);
   assert.deepEqual(pairingRows(ranking.candidates[1], peaks), []);
+});
+
+test("hsqcText says how well the predicted HSQC fits, or that it was not scored", () => {
+  assert.equal(
+    hsqcText(ranking.candidates[0]),
+    "score 0.25 · 13C shifted by -1.5 ppm · 1 cross peak unexplained · 1 group shares a cross peak",
+  );
+  assert.equal(hsqcText(ranking.candidates[1]), "not scored");
+  assert.equal(hsqcText({}), "not scored");
+  const plain = { hsqc: { score: 0, unexplained: 0, overlaps: 0, carbon_offset: 0, slots: [] } };
+  assert.equal(hsqcText(plain), "score 0");
+});
+
+test("hsqcPairingRows pairs each cross peak with its predicted carbons, by cross peak order", () => {
+  const crossPeaks = [
+    { proton: 7.2, carbon: 127.9, intensity: null },
+    { proton: 2.0, carbon: 29.4, intensity: null },
+  ];
+  assert.deepEqual(hsqcPairingRows(ranking.candidates[0], crossPeaks), [
+    {
+      observedProton: 7.2,
+      observedCarbon: 127.9,
+      predictedProton: null,
+      predictedCarbon: 128.25,
+      protonDifference: null,
+      // 127.9 - (-1.5) - 128.25: the 13C offset is taken off before comparing.
+      carbonDifference: 1.15,
+      protonBonds: null,
+      carbonBonds: 2,
+      carbons: 2,
+      second: false,
+      overlap: false,
+      atoms: [1, 2],
+    },
+    {
+      observedProton: 7.2,
+      observedCarbon: 127.9,
+      predictedProton: 7.0,
+      predictedCarbon: 128.25,
+      protonDifference: 0.2,
+      carbonDifference: 1.15,
+      protonBonds: 1,
+      carbonBonds: 2,
+      carbons: 2,
+      second: true,
+      overlap: true,
+      atoms: [1, 2],
+    },
+    {
+      observedProton: 2.0,
+      observedCarbon: 29.4,
+      predictedProton: 2.1,
+      predictedCarbon: 30.5,
+      protonDifference: -0.1,
+      carbonDifference: 0.4,
+      protonBonds: 3,
+      carbonBonds: 4,
+      carbons: 1,
+      second: false,
+      overlap: false,
+      atoms: [0],
+    },
+  ]);
+  assert.deepEqual(hsqcPairingRows(ranking.candidates[1], crossPeaks), []);
 });
 
 test("pubchemLink points at the compound page", () => {
