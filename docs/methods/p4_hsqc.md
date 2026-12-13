@@ -177,6 +177,43 @@ open; they were settled while building the report, before it had run on any case
 (`hsqc_offsets.md`), and the PubChem snapshots cover only formulas with at least two records,
 so the cases scored are not a random draw of organic structures.
 
+## Part C2: part C with the shipped 13C table
+
+Status: written on 2026-12-13, **before any C2 result was seen**. Part C's results were
+seen (2026-12-12), so this is not a fresh test.
+
+**Why.** The page scores 13C with the shipped table: nmrshiftdb2 with its gaps filled from
+the NMRexp labels (P3). Part C chose w = 2 and B2 with nmrshiftdb2 alone. C2 measures the
+page's own configuration.
+
+**What it can and cannot show.** The held-out BMRB half has already been scored under part
+C, so its C2 numbers are a **description** of what the page does, not a confirmation. Only
+new cases could confirm a weight (`docs/future_work.md`).
+
+**Fixed now.**
+- **Everything as part C** except the 13C table: the same BMRB cases, snapshots, candidates,
+  true structures, peaks, split, grid (w of 0.5, 1 or 2; B1 or B2), choice rule and
+  measures. The 1H table is part C's.
+- **The 13C table:** built as the shipped one (`arise_self_train_shifts --write-table`, base
+  "all"), from every extract record and every NMRexp label whose structure is not the
+  structure of any BMRB case (by `structure_of`). The NMRexp labels were built leaving out
+  nmrshiftdb2 structures only, so BMRB structures could be among them. The number left out is
+  reported.
+- **Only the BMRB set.** Part C's secondary set needs two-fold filled tables; it is not
+  repeated.
+- **Reported:** the tuning-half choice; on the held-out half, the same four orderings as part
+  C (tier alone, 13C alone, HSQC alone with the chosen variant, the chosen combination); and,
+  case by case, the chosen combination against part C's chosen combination
+  (`docs/data/p4_ranking/cases.tsv`), as better, the same and worse.
+
+**Expectations, stated before the results** (descriptions, not tests):
+- **C2-E1.** The tuning half chooses 13C + 2 × HSQC, B2 again.
+- **C2-E2.** On the held-out half, 13C alone ranks at least as well as with part C's table
+  (P3 lowered the 13C error), and the chosen combination does too.
+
+If the tuning half chooses differently, the page keeps w = 2 and B2 until new cases decide:
+a choice made on these cases a second time would be tuned on seen data.
+
 ## Reproducing
 
 - **Part A:** the hold-out test `ProtonShiftHoldout` in the release build (see
