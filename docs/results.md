@@ -694,3 +694,68 @@ unpacked:
 
     ARISE_SNAPSHOT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
       --gtest_also_run_disabled_tests --gtest_filter='*HsqcRankingShippedTable*'
+
+## P5 part A: how many bonds real HMBC cross peaks span (2026-12-13)
+
+Method fixed beforehand: `docs/methods/p5_hmbc.md`, part A (committed in `7e95d72` before any
+HMBC list was extracted; its two later changes are listed under "Changes" there). Data:
+- **BMRB:** the HMBC lists of the current BMRB cases, `tests/data/reference/bmrb_hmbc.tsv`
+  (`scripts/build_bmrb_reference.py --hmbc`, from the builder's cache of the same entries; every
+  rebuilt case row equals `bmrb_cases.tsv`). 180 of the 694 cases have one: 653 cross peaks,
+  149 of them without assigned atoms.
+- **nmrshiftdb2:** `tests/data/reference/nmrshiftdb2_hmbc.tsv`
+  (`scripts/build_reference_sets.py --hmbc`, nmredata file sha256 `831a31e7…`). 102 records
+  have a 1H-13C HMBC block; 42 in scope give 883 cross peaks with atoms on both sides (603
+  cross peaks were left out for a label without atoms, 23 records were out of scope).
+
+Bonds are counted by `chem::bond_distances` (new; it agrees with RDKit on every atom pair of
+the 5,513 oracle molecules, `Reference.BondDistancesMatchRdkit`). A cross peak's bond count is
+1 + the shortest path from the atom its H sits on to its carbon, the smallest over the atoms
+of an ambiguous assignment. Shares with 95% Wilson intervals:
+
+| Bonds | BMRB, H on carbon (504) | nmrshiftdb2, H on carbon (862) | nmrshiftdb2, H on O or N (21) |
+|---|---|---|---|
+| 1 | 6 (1.2%, 0.5–2.6) | 20 (2.3%, 1.5–3.6) | 0 (0–15.5) |
+| 2 | 151 (30.0%, 26.1–34.1) | 317 (36.8%, 33.6–40.0) | 8 (38.1%, 20.8–59.1) |
+| 3 | 333 (66.1%, 61.8–70.1) | 497 (57.7%, 54.3–60.9) | 12 (57.1%, 36.5–75.5) |
+| 4 | 11 (2.2%, 1.2–3.9) | 23 (2.7%, 1.8–4.0) | 1 (4.8%, 0.8–22.7) |
+| 5 or more | 3 (0.6%, 0.2–1.7) | 5 (0.6%, 0.2–1.4) | 0 (0–15.5) |
+
+Ambiguous assignments (an axis assigned to several atoms): 94 BMRB and 90 nmrshiftdb2 cross
+peaks. BMRB has no cross peak from H on O or N (its samples are mostly in D2O).
+
+**Expectations.**
+- **A-E1** (at least 90% of BMRB's cross peaks with H on carbon span 2 or 3 bonds): **as
+  expected**, 96.0% (484 of 504); nmrshiftdb2 94.4% (814 of 862).
+- **A-E2** (4-bond peaks under 10%, 5 or more under 1%): **as expected** in both sources,
+  though the upper 95% bound for 5 or more bonds reaches 1.7% on BMRB.
+
+**What part B takes from this, by the method's rules:**
+- **One-bond peaks stay unexplained:** they are 1.2% of BMRB's peaks, not over the method's 2%.
+- **Tolerances** (each the 95th percentile below, rounded up to the next 0.01 ppm):
+  **tol_C = 0.72 ppm**, **tol_H = 0.12 ppm**.
+
+| BMRB HMBC coordinate to the nearest… | Cross peaks | Median | p90 | p95 |
+|---|---|---|---|---|
+| 1D 13C peak of the same sample | 501 | 0.105 | 0.501 | 0.714 |
+| HSQC 1H coordinate of the same sample | 502 | 0.006 | 0.064 | 0.119 |
+
+The gaps leave out 2 spectra (151 cross peaks) with a list ARISE's readers reject: folate
+(bmse000299), whose HSQC list has its 1H and 13C columns swapped, and bmse000494, whose HMBC
+list has a 1H coordinate of 989 ppm. That rule was added after the first run showed a 1H p95
+of 29 ppm (the method's "Changes").
+
+**Found on the way: swapped HSQC lists in the BMRB reference.** Nine BMRB cases have an HSQC
+list whose 1H coordinates lie outside ARISE's 1H window; in the three checked (bmse000227,
+bmse000247, bmse000262) every cross peak has its 1H and 13C values swapped. The page would
+refuse these lists, but P4 part C and C2 ranked those three cases with them. That is 3 of 551
+cases, so it cannot move the medians much, but they are scored on wrong HSQC data.
+
+**Limits.** One spectrum dominates BMRB: folate gives 148 of its 504 assigned cross peaks.
+These are assigned peaks, which may leave out artefacts a chemist's raw peak pick would
+include.
+
+Source: `HmbcReference.PartABondCountsReport` (`tests/chem/hmbc_reference_test.cpp`), which
+runs with the normal tests:
+
+    build/dev/tests/chem/arise_chem_tests --gtest_filter='HmbcReference.*'

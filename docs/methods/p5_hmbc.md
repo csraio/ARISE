@@ -205,6 +205,18 @@ every case's ranks go into `docs/data/p5_hmbc/`.
   653 cross peaks over 180 cases, 149 of them without assigned atoms, and 73 lists of one
   peak. With so few peaks, BMRB alone could hardly show whether HMBC helps. Counting
   nmrshiftdb2's lists (2,580 cross peaks over 104 lists) showed it far richer per spectrum.
+  (After its scope rules, nmrshiftdb2 keeps 883 assigned cross peaks from 42 records, about 21
+  per spectrum, against BMRB's 504 assigned peaks over 180 spectra, about 3 per spectrum; the
+  decision did not depend on the larger figure.)
   The chemist decided both sources are primary, each with its own split, choice and
   hypotheses. Only these counts had been seen: no bond distance, HMBC score or rank had been
   computed.
+- **Part A, the coordinate gaps (2026-12-13), after seeing them.** The first run gave a 1H gap
+  p95 of 29 ppm. Every BMRB list behind it is one ARISE's own readers reject: folate's
+  (bmse000299) HSQC list has its 1H and 13C columns swapped, and bmse000494's HMBC list has a
+  1H coordinate of 989. The gap measurement now leaves out a spectrum whose HMBC, 1D 13C or
+  HSQC list has a coordinate outside io's shift windows (`io::kMinProtonShift` to
+  `kMaxProtonShift`, `io::kMinCarbonShift` to `kMaxCarbonShift`), as the page would refuse
+  such a list. This rule existed before P5 and was not tuned. It leaves out 2 spectra (151
+  cross peaks). The bond counts use assignments, not coordinates, and are unchanged. Part C
+  applies the same rule to every list it reads.

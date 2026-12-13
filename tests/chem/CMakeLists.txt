@@ -1,5 +1,6 @@
 add_executable(arise_chem_tests
     bmrb_test.cpp
+    hmbc_reference_test.cpp
     molecule_test.cpp
     perception_test.cpp
     reference_test.cpp
