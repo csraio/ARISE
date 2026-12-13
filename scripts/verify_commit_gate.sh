@@ -8,6 +8,9 @@
 #   Check C: an untracked file cannot rescue a commit (the gate tests the index).
 #   Check D: an unstaged breaking edit cannot fail a clean commit (same reason).
 #   Check E: `git commit -a` is gated on what -a stages.
+#   Check F: a commit of Markdown under docs/ only skips the build.
+#   Check G: a failing test staged beside docs is still rejected.
+#   Check H: a docs file the build reads (named in a CMakeLists.txt) runs the build.
 # ARISE_GATE_HOOKS_DIR overrides the hooks directory under test (default: the
 # worktree's own .githooks), so a new hook can be tested before it is committed.
 set -eu
@@ -118,6 +121,56 @@ elif grep -q "GateCanary.DeliberateFailure" "$log"; then
     echo "  PASS"
 else
     fail "hook failed, but not because of the canary test. Hook output:" show-log
+fi
+reset_worktree
+
+skip_message="skipping the build and tests"
+
+echo "Check F: a docs-only commit skips the build ..."
+mkdir -p docs/gate_check
+printf '%s\n' '# Gate check' >docs/gate_check/note.md
+git add docs/gate_check/note.md
+if ! gate_commit; then
+    fail "hook rejected a docs-only commit. Hook output:" show-log
+elif grep -q "$skip_message" "$log" && ! grep -q "configuring" "$log"; then
+    echo "  PASS"
+else
+    fail "hook built a docs-only commit. Hook output:" show-log
+fi
+reset_worktree
+
+echo "Check G: a failing test staged beside docs is rejected ..."
+printf '%s\n' '# Gate check' >docs/gate_check_note.md
+append_canary_test
+git add docs/gate_check_note.md tests/core/result_test.cpp
+if gate_commit; then
+    fail "hook accepted a failing test staged beside docs."
+elif grep -q "GateCanary.DeliberateFailure" "$log"; then
+    echo "  PASS"
+else
+    fail "hook failed, but not because of the canary test. Hook output:" show-log
+fi
+reset_worktree
+
+echo "Check H: a docs file the build reads runs the build ..."
+read_doc=docs/chem_group_definitions.md
+if ! grep -q "$read_doc" tests/CMakeLists.txt; then
+    fail "$read_doc is no longer named in tests/CMakeLists.txt; pick another docs file the build reads."
+else
+    printf '\n' >>"$read_doc"
+    git add "$read_doc"
+    # Accepted or rejected, what this check needs is that the build ran.
+    if gate_commit; then
+        outcome=accepted
+    else
+        outcome=rejected
+    fi
+    echo "  (the commit was $outcome)"
+    if grep -q "configuring" "$log" && ! grep -q "$skip_message" "$log"; then
+        echo "  PASS"
+    else
+        fail "hook skipped the build for a docs file the build reads. Hook output:" show-log
+    fi
 fi
 reset_worktree
 
