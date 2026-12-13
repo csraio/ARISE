@@ -34,6 +34,8 @@ arise_embed_chunks("${ARISE_REFERENCE_DIR}/nmrshiftdb2_13c_sample.tsv"
                    ARISE_NMRSHIFTDB_CHUNKS ARISE_NMRSHIFTDB_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/pubchem_rdkit_oracle.tsv"
                    ARISE_ORACLE_CHUNKS ARISE_ORACLE_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_REFERENCE_DIR}/path_rdkit_oracle.tsv"
+                   ARISE_PATH_ORACLE_CHUNKS ARISE_PATH_ORACLE_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/chebi_classes.tsv"
                    ARISE_CHEBI_CHUNKS ARISE_CHEBI_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/known_differences.tsv"

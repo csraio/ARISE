@@ -254,4 +254,12 @@ struct GroupOccurrence {
 /// per ring, ...): find_group(molecule, group).size().
 [[nodiscard]] int count_group(const Molecule& molecule, Group group);
 
+/// The number of bonds on the shortest path from atom `from` to every atom, in atom order:
+/// 0 for `from` itself. Found by breadth-first search over the molecule's bonds; bond orders
+/// do not matter. parse_smiles reads one connected molecule, so every atom is reached; an atom
+/// no path reaches would get -1.
+/// InvalidArgument if `from` is not an atom of the molecule.
+[[nodiscard]] core::Result<std::vector<int>> bond_distances(const Molecule& molecule,
+                                                            std::size_t from);
+
 }  // namespace arise::chem

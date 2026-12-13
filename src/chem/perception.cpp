@@ -9,6 +9,7 @@
 #include <memory>
 #include <set>
 #include <span>
+#include <string>
 #include <utility>
 
 namespace arise::chem {
@@ -2177,6 +2178,31 @@ std::vector<GroupOccurrence> find_group(const Molecule& molecule, Group group) {
 
 int count_group(const Molecule& molecule, Group group) {
     return static_cast<int>(find_group(molecule, group).size());
+}
+
+core::Result<std::vector<int>> bond_distances(const Molecule& molecule, std::size_t from) {
+    const auto count = molecule.atoms().size();
+    if (from >= count) {
+        return core::Error{
+            .code = core::ErrorCode::InvalidArgument,
+            .message = "bond distances: atom " + std::to_string(from) +
+                       " is not one of the molecule's " + std::to_string(count) + " atoms",
+        };
+    }
+    std::vector<int> distances(count, -1);
+    std::vector<std::size_t> queue{from};
+    distances[from] = 0;
+    for (std::size_t next = 0; next < queue.size(); ++next) {
+        const auto atom = queue[next];
+        for (const auto bond : molecule.bonds_of(atom)) {
+            const auto neighbor = molecule.neighbor(bond, atom);
+            if (distances[neighbor] < 0) {
+                distances[neighbor] = distances[atom] + 1;
+                queue.push_back(neighbor);
+            }
+        }
+    }
+    return distances;
 }
 
 }  // namespace arise::chem

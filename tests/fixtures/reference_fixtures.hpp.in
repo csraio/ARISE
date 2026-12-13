@@ -24,6 +24,11 @@ inline constexpr std::array<std::string_view, @ARISE_NMRSHIFTDB_CHUNK_COUNT@>
 inline constexpr std::array<std::string_view, @ARISE_ORACLE_CHUNK_COUNT@> kRdkitOracleChunks{
 @ARISE_ORACLE_CHUNKS@};
 
+// RDKit's bond-path lengths between the heavy atoms of the same molecules
+// (path_rdkit_oracle.tsv, written by scripts/build_path_oracle.py).
+inline constexpr std::array<std::string_view, @ARISE_PATH_ORACLE_CHUNK_COUNT@> kPathOracleChunks{
+@ARISE_PATH_ORACLE_CHUNKS@};
+
 // ChEBI 3-star molecules and their expert-curated classes. Contains data from ChEBI
 // (https://www.ebi.ac.uk/chebi/), licensed under CC BY 4.0.
 inline constexpr std::array<std::string_view, @ARISE_CHEBI_CHUNK_COUNT@> kChebiClassesChunks{
