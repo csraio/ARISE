@@ -34,18 +34,21 @@ instead of a rule typed from memory, and the distances of the HMBC coordinates f
 
 ### A2. Data
 
-- **Primary: BMRB.** For every current BMRB case (`tests/data/reference/bmrb_cases.tsv`), the
+Both sources are primary (the chemist's decision, 2026-12-13; see "Changes"): BMRB is the
+realistic one, with real HSQC lists but few HMBC peaks per spectrum; nmrshiftdb2 has many
+more peaks per spectrum but no real HSQC.
+
+- **BMRB.** For every current BMRB case (`tests/data/reference/bmrb_cases.tsv`), the
   HMBC list recorded on the case's sample, if any, with each peak's 1H and 13C coordinates
   and the atoms they are assigned to, mapped to the case's structure exactly as the HSQC
   lists are (`scripts/build_bmrb_reference.py`). Written to a new file,
   `tests/data/reference/bmrb_hmbc.tsv`, by a new mode of that script that reads only the
   HMBC lists of the listed cases, so the existing reference files do not change. Peaks
   without an assignment on both axes are counted and left out.
-- **Secondary: nmrshiftdb2.** Every `CorType=HMBC` list of a record in scope (as the 13C
-  extract), its signal labels resolved to atoms through the record's assignment block, into
-  `tests/data/reference/nmrshiftdb2_hmbc.tsv` by `scripts/build_reference_sets.py`.
-  Secondary because it is smaller per spectrum and its peaks come from contributors'
-  assignments rather than a curated metabolomics pipeline.
+- **nmrshiftdb2.** Every `CorType=HMBC` list of a record in scope (as the 13C extract), its
+  signal labels resolved to atoms through the record's assignment block, into
+  `tests/data/reference/nmrshiftdb2_hmbc.tsv` by `scripts/build_reference_sets.py`. Its peaks
+  come from contributors' assignments rather than a curated metabolomics pipeline.
 
 Licences: BMRB's terms (`BMRB_NOTICE.md`) and the nmrshiftdb2 Database License, as for the
 existing reference files.
@@ -126,14 +129,26 @@ tolerances, λ outside 0 to 1).
 
 ### C2. Cases and split
 
-The BMRB cases with an HMBC list that P4 part C ranked (formula in the snapshot release
+Each source is its own set, with its own split, choice and hypotheses; neither set's results
+inform the other's choice.
+
+**BMRB.** The BMRB cases with an HMBC list that P4 part C ranked (formula in the snapshot release
 `pubchem-snapshots-2026-12-10`, true structure among the cleaned candidates). The split is P4's:
 odd entries tune, even entries are scored once. The even half was used to describe P4's
 HSQC ranking but never with HMBC, and nothing in P4 was chosen on it, so its HMBC numbers
 are a first test of HMBC. That is reported with the results.
 
-**Tables and base ranking:** the shipped configuration that P4 part C2 measured: the 13C table
+Tables and base ranking: the shipped configuration that P4 part C2 measured: the 13C table
 filled from NMRexp, the 1H table, 13C + 2 × HSQC with B2, all built without BMRB structures.
+
+**nmrshiftdb2.** The records with an HMBC list (part A's file) whose formula is in the snapshot
+release and whose structure is among the cleaned candidates, with an HSQC rebuilt from their
+assigned 1H and 13C shifts and 13C peaks without types, as P4 part C's secondary set. Tables
+are two-fold, as there: records with odd IDs are scored with tables built from the even-ID
+records, and the other way round; the NMRexp filling is applied to both folds as in the
+shipped table, leaving out every structure of the set. Odd-ID records tune; even-ID records
+are scored once. Base ranking: 13C + 2 × HSQC with B2, the shipped choice. Since its HSQC has
+none of a real spectrum's gaps, the base is stronger here than on real data.
 
 ### C3. Orderings and the choice
 
@@ -142,30 +157,35 @@ Each ordered by the carbon-fit tier, then:
 - HMBC alone (ties broken by the base score);
 - base + v × HMBC score, for the grid v ∈ {0.5, 1, 2} × λ ∈ {0, 0.5, 1}.
 
-On the tuning half, v and λ are chosen by the lowest median rank of the true structure, ties
-broken by more ranked first, then the smaller v, then the smaller λ. The even half is scored
-once with that choice.
+On each set's tuning half, v and λ are chosen by the lowest median rank of the true structure, ties
+broken by more ranked first, then the smaller v, then the smaller λ. The set's other half is
+scored once with that choice.
+
+**For the page (part D):** if C-H1 holds on one set only, that set's choice is used; if it
+holds on both and the choices differ, BMRB's is used, since its HSQC is real.
 
 Every rank is the true structure's worst-case rank (ties count against it), reported as
 median, 90th percentile, worst, ranked first and in the top 10.
 
-### C4. Hypotheses (tested on the even half)
+### C4. Hypotheses (tested on each set's held-out half)
 
 - **C-H1.** Base + HMBC ranks the true structure better than the base: a lower median rank, or
   the same median with more ranked first. Also reported case by case (better, same, worse).
 - **C-H2.** HMBC alone carries information of its own: case by case against the tier alone,
   more cases better than worse.
 
-A two-sided exact sign test on the paired counts (ties dropped) is reported for each.
-
-**Secondary set:** nmrshiftdb2 records with an HMBC list and a formula in the snapshot
-release, with HSQC rebuilt from their assignments as in P4 part C, two-fold tables, scored
-with the BMRB choice. An upper bound, since its HSQC has none of the real gaps.
+A two-sided exact sign test on the paired counts (ties dropped) is reported for each, per
+set.
 
 ### C5. Limits, stated now
 
-- **Small:** about 180 BMRB entries have HMBC, and fewer have a snapshot formula, so each half
-  holds perhaps 60 to 80 cases. Differences of a few ranks are not resolved.
+- **Small, and BMRB's lists are short:** 180 BMRB cases have an HMBC list, but with 653 cross
+  peaks in all (73 lists hold one peak), and fewer cases have a snapshot formula, so each
+  BMRB half holds perhaps 60 to 80 cases with a few peaks each. nmrshiftdb2 has 104 HMBC lists
+  (2,580 cross peaks, median 19 per list) before its formulas and 1H records are checked.
+  Differences of a few ranks are not resolved.
+- **nmrshiftdb2's HSQC is rebuilt** from assignments, so its base ranking is better than real
+  data would give, which may leave HMBC less to add there.
 - **Metabolites in D2O:** BMRB is mostly small polar metabolites, where hydrogens on O and N
   exchange away. Natural products in CDCl3 or DMSO, with NH and OH correlations, are not
   represented.
@@ -180,4 +200,11 @@ every case's ranks go into `docs/data/p5_hmbc/`.
 
 ## Changes
 
-(None yet.)
+- **Part C, two primary sets (2026-12-13), before any HMBC result.** The method first made
+  nmrshiftdb2 a secondary set. Building part A's BMRB file showed BMRB's HMBC lists are short:
+  653 cross peaks over 180 cases, 149 of them without assigned atoms, and 73 lists of one
+  peak. With so few peaks, BMRB alone could hardly show whether HMBC helps. Counting
+  nmrshiftdb2's lists (2,580 cross peaks over 104 lists) showed it far richer per spectrum.
+  The chemist decided both sources are primary, each with its own split, choice and
+  hypotheses. Only these counts had been seen: no bond distance, HMBC score or rank had been
+  computed.
