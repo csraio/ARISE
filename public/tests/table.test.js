@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 
-import { ShiftTableError, fetchShiftTable, kShiftTablePath, tableFingerprint } from "../js/table.js";
+import { ShiftTableError, fetchShiftTable, kProtonTablePath, kShiftTablePath, tableFingerprint } from "../js/table.js";
 
 /** A fake fetch answering with `chunks` (Uint8Arrays), or with `status`. */
 function fakeFetch(chunks, { status = 200, length = true } = {}) {
@@ -24,8 +24,9 @@ function fakeFetch(chunks, { status = 200, length = true } = {}) {
   return { fetchImpl, asked };
 }
 
-test("the table lives in the site's data folder", () => {
+test("the tables live in the site's data folder", () => {
   assert.equal(kShiftTablePath, "data/carbon_shifts.arst");
+  assert.equal(kProtonTablePath, "data/proton_shifts.arst");
 });
 
 test("fetchShiftTable joins every chunk and reports progress", async () => {

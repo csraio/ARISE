@@ -1,9 +1,13 @@
-// The site's 13C shift table (written by the web build next to the page, apps/wasm): the page
-// downloads it once with progress, hands the bytes to the engine (engine.readShiftTable), and
-// keeps its fingerprint so a record names the table its ranking was scored with.
+// The site's shift tables (written by the web build next to the page, apps/wasm), 13C and
+// 1H: the page downloads each once with progress, hands the bytes to the engine
+// (engine.readShiftTable), and keeps its fingerprint so a record names the tables its ranking
+// was scored with.
 
-/** The table's path, relative to the page. */
+/** The 13C table's path, relative to the page. */
 export const kShiftTablePath = "data/carbon_shifts.arst";
+
+/** The 1H table's path, relative to the page (the HSQC score's 1H predictions). */
+export const kProtonTablePath = "data/proton_shifts.arst";
 
 /** A table download that failed, with the reason. */
 export class ShiftTableError extends Error {

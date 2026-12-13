@@ -610,7 +610,9 @@ the release unpacked:
 
 **In the engine (2026-12-12).** `pipeline::rank` with a 13C and a 1H table orders candidates
 by tier, then 13C score + 2 × HSQC score with variant B2 (`pipeline::kHsqcWeight`,
-`pipeline::hsqc_options`), whenever the chemist enters an HSQC. The web build ships the 1H
+`pipeline::hsqc_options`), whenever the chemist enters an HSQC. The page takes the HSQC as a pasted list, a CSV file
+or a table, and shows each candidate's HSQC score and its cross-peak pairing next to the 13C
+one; a saved record (version 4) keeps the HSQC and the 1H table's fingerprint. The web build ships the 1H
 table as `data/proton_shifts.arst`, written by `arise_self_train_shifts
 --write-extract-table` from all 12,720 records up to radius 4: 1,943,992 bytes, the size
 measured above (sha256 `1b02bb6b…3bb43`). With the 13C table that is 34.1 MB, inside the

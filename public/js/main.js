@@ -8,9 +8,18 @@ import { confirmedFrom, groupChoices } from "./groups.js";
 import { PeakEntryError, spectrumFrom } from "./peaks.js";
 import { PubChemError, countRows, fetchSearch } from "./pubchem.js";
 import { RecordError, makeRecord, readRecord, recordFileName, recordJson, sameRanking } from "./record.js";
-import { pairingRows, predictionText, pubchemLink, rankingCsv, removalCounts, tierCounts } from "./results.js";
+import {
+  hsqcPairingRows,
+  hsqcText,
+  pairingRows,
+  predictionText,
+  pubchemLink,
+  rankingCsv,
+  removalCounts,
+  tierCounts,
+} from "./results.js";
 import { drawStructure } from "./structure.js";
-import { fetchShiftTable, kShiftTablePath, tableFingerprint } from "./table.js";
+import { fetchShiftTable, kProtonTablePath, kShiftTablePath, tableFingerprint } from "./table.js";
 import SmilesDrawer from "../vendor/smiles-drawer/smiles-drawer.min.mjs";
 
 const kPageSize = 100;
@@ -26,11 +35,15 @@ const state = {
   ticks: {},
   ranking: null,
   shown: 0,
-  table: null, // the engine's ShiftTable object, once downloaded and read
+  table: null, // the engine's 13C ShiftTable object, once downloaded and read
   tableSha256: null,
-  tableReady: null, // a promise that settles when the table is loaded or has failed
+  protonTable: null, // the engine's 1H ShiftTable object (the HSQC score), once read
+  protonTableSha256: null,
+  tableReady: null, // a promise that settles when both tables are loaded or have failed
   rankedPeaks: [], // the 13C peaks the shown ranking was scored against
-  rankedWith: null, // {sha256} of the table the shown ranking was scored with, or null
+  rankedCrossPeaks: [], // the HSQC cross peaks it was scored against (none without an HSQC)
+  rankedWith: null, // {sha256} of the 13C table the shown ranking was scored with, or null
+  rankedWithProtons: null, // {sha256} of the 1H table it was scored with, or null
 };
 
 // ---- messages ----------------------------------------------------------------------
@@ -107,15 +120,31 @@ async function loadPubChemFile(event) {
 
 const spectra = {}; // name -> {root, kind, fileText}
 
-function addTableRow(tbody, shift = "", intensity = "") {
+// The fields of a table row, with their labels: an HSQC row has two shifts.
+const kRowFields = {
+  plain: [
+    ["shift", "Shift (ppm)"],
+    ["intensity", "Intensity"],
+  ],
+  hsqc: [
+    ["proton", "1H shift (ppm)"],
+    ["carbon", "13C shift (ppm)"],
+    ["intensity", "Intensity"],
+  ],
+};
+
+function rowFields(kind) {
+  return kind === "hsqc" ? kRowFields.hsqc : kRowFields.plain;
+}
+
+function addTableRow(tbody, kind) {
   const tr = document.createElement("tr");
-  for (const [field, value] of [["shift", shift], ["intensity", intensity]]) {
+  for (const [field, label] of rowFields(kind)) {
     const td = document.createElement("td");
     const input = document.createElement("input");
     input.inputMode = "decimal";
     input.dataset.field = field;
-    input.value = value;
-    input.setAttribute("aria-label", field === "shift" ? "Shift (ppm)" : "Intensity");
+    input.setAttribute("aria-label", label);
     td.append(input);
     tr.append(td);
   }
@@ -139,13 +168,25 @@ function buildSpectrumPanels() {
       // The table's second column is the integral, as a number of protons.
       root.querySelectorAll(".entry-table th")[1].textContent = "Protons (integral)";
     }
+    if (kind === "hsqc") {
+      // An HSQC row has a 1H shift, a 13C shift and an optional intensity.
+      const head = root.querySelector(".entry-table thead tr");
+      head.replaceChildren(
+        ...["1H (ppm)", "13C (ppm)", "Intensity"].map((title) => {
+          const th = document.createElement("th");
+          th.scope = "col";
+          th.textContent = title;
+          return th;
+        }),
+      );
+    }
     if (kind === "carbon") {
       select.querySelector('option[value="none"]').remove();
       select.value = "paste";
     }
     const tbody = root.querySelector(".entry-table tbody");
-    for (let i = 0; i < kTableRows; i++) addTableRow(tbody);
-    root.querySelector(".add-row").addEventListener("click", () => addTableRow(tbody));
+    for (let i = 0; i < kTableRows; i++) addTableRow(tbody, kind);
+    root.querySelector(".add-row").addEventListener("click", () => addTableRow(tbody, kind));
     const spectrum = { root, kind, fileText: null };
     root.querySelector('.entry[data-mode="upload"] input').addEventListener("change", async (event) => {
       const file = event.target.files[0];
@@ -165,14 +206,15 @@ function entryOf(spectrum) {
     mode: root.querySelector(".mode-select").value,
     text: root.querySelector("textarea").value,
     fileText: spectrum.fileText,
-    rows: [...root.querySelectorAll(".entry-table tbody tr")].map((tr) => ({
-      shift: tr.querySelector('[data-field="shift"]').value,
-      intensity: tr.querySelector('[data-field="intensity"]').value,
-    })),
+    rows: [...root.querySelectorAll(".entry-table tbody tr")].map((tr) =>
+      Object.fromEntries(
+        rowFields(spectrum.kind).map(([field]) => [field, tr.querySelector(`[data-field="${field}"]`).value]),
+      ),
+    ),
   };
 }
 
-/** The engine's spectra from the three panels; throws PeakEntryError naming the panel. */
+/** The engine's spectra from the panels; throws PeakEntryError naming the panel. */
 function currentSpectra() {
   const result = {};
   for (const [name, spectrum] of Object.entries(spectra)) {
@@ -250,16 +292,40 @@ function showProtons(protons) {
   box.hidden = false;
 }
 
+function showCrossPeaks(crossPeaks) {
+  const box = $("cross-peaks");
+  if (crossPeaks === null) {
+    box.hidden = true;
+    return;
+  }
+  const tbody = $("cross-peaks-table").querySelector("tbody");
+  tbody.replaceChildren(
+    ...crossPeaks.map((peak, i) => {
+      const tr = document.createElement("tr");
+      for (const text of [String(i + 1), String(peak.proton), String(peak.carbon)]) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        td.className = "number";
+        tr.append(td);
+      }
+      return tr;
+    }),
+  );
+  box.hidden = false;
+}
+
 function readSpectra() {
   showError("spectra-error", null);
   try {
     const current = currentSpectra();
     showPeaks(state.engine.readSpectra(current));
     showProtons(state.engine.readProtons(current));
+    showCrossPeaks(state.engine.readHsqc(current));
     suggestGroups(current);
   } catch (error) {
     $("peaks").hidden = true;
     $("protons").hidden = true;
+    $("cross-peaks").hidden = true;
     showError("spectra-error", error);
   }
 }
@@ -404,37 +470,10 @@ function candidateRow(candidate, rank) {
       : candidate.environments_fewest === candidate.environments_most
         ? String(candidate.environments_most)
         : `${candidate.environments_fewest}–${candidate.environments_most}`;
-  const fit = cell();
-  if (candidate.prediction === null) {
-    fit.textContent = predictionText(candidate);
-  } else {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = predictionText(candidate);
-    details.append(summary);
-    // Drawn when first opened: a ranking can hold thousands of candidates.
-    details.addEventListener(
-      "toggle",
-      () => {
-        const view = document.createElement("div");
-        view.className = "pairing-view";
-        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.setAttribute("class", "structure");
-        view.append(svg);
-        let mark = () => {};
-        try {
-          // The page is always black on white, so the drawing is too.
-          mark = drawStructure(SmilesDrawer, candidate.smiles, svg, "light");
-        } catch {
-          svg.remove();
-        }
-        view.append(pairingTable(candidate, mark));
-        details.append(view);
-      },
-      { once: true },
-    );
-    fit.append(details);
-  }
+  const fit = (candidate.prediction ?? null) === null ? null : (mark) => pairingTable(candidate, mark);
+  scoreCell(cell(), predictionText(candidate), fit, candidate);
+  const hsqcFit = (candidate.hsqc ?? null) === null ? null : (mark) => hsqcPairingTable(candidate, mark);
+  scoreCell(cell(), hsqcText(candidate), hsqcFit, candidate);
   const notes = [...candidate.reasons, ...candidate.notes];
   const reasons = cell();
   if (notes.length > 0) {
@@ -450,13 +489,48 @@ function candidateRow(candidate, rank) {
   return tr;
 }
 
-// `mark(atoms)` rings those carbons on the drawn structure; hovering over or focusing a row
-// marks the row's carbons.
-function pairingTable(candidate, mark) {
+// Fills `td` with a score's `text`; when `makeTable(mark)` is given, the text opens the
+// candidate's structure and that pairing table, drawn when first opened (a ranking can hold
+// thousands of candidates).
+function scoreCell(td, text, makeTable, candidate) {
+  if (makeTable === null) {
+    td.textContent = text;
+    return;
+  }
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = text;
+  details.append(summary);
+  details.addEventListener(
+    "toggle",
+    () => {
+      const view = document.createElement("div");
+      view.className = "pairing-view";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "structure");
+      view.append(svg);
+      let mark = () => {};
+      try {
+        // The page is always black on white, so the drawing is too.
+        mark = drawStructure(SmilesDrawer, candidate.smiles, svg, "light");
+      } catch {
+        svg.remove();
+      }
+      view.append(makeTable(mark));
+      details.append(view);
+    },
+    { once: true },
+  );
+  td.append(details);
+}
+
+// A pairing table with `titles` and one row of cell texts per entry of `rows`; hovering over
+// or focusing a row rings its carbons (`row.atoms`) on the drawing, through `mark(atoms)`.
+function markedTable(titles, rows, cellsOf, mark) {
   const table = document.createElement("table");
   table.className = "pairing";
   const head = document.createElement("tr");
-  for (const title of ["Observed (ppm)", "Predicted (ppm)", "Difference", "Matched", "Carbons"]) {
+  for (const title of titles) {
     const th = document.createElement("th");
     th.scope = "col";
     th.textContent = title;
@@ -465,20 +539,14 @@ function pairingTable(candidate, mark) {
   const thead = document.createElement("thead");
   thead.append(head);
   const tbody = document.createElement("tbody");
-  for (const row of pairingRows(candidate, state.rankedPeaks)) {
+  for (const row of rows) {
     const tr = document.createElement("tr");
     tr.tabIndex = 0;
     tr.addEventListener("mouseenter", () => mark(row.atoms));
     tr.addEventListener("focus", () => mark(row.atoms));
     tr.addEventListener("mouseleave", () => mark([]));
     tr.addEventListener("blur", () => mark([]));
-    for (const text of [
-      String(row.observed),
-      row.predicted === null ? "–" : String(row.predicted),
-      row.difference === null ? "–" : String(row.difference),
-      row.bonds === null ? "no match" : `${row.bonds} bond${row.bonds === 1 ? "" : "s"} out`,
-      `${row.carbons}${row.overlap ? ", shares the peak" : ""}`,
-    ]) {
+    for (const text of cellsOf(row)) {
       const td = document.createElement("td");
       td.textContent = text;
       tr.append(td);
@@ -487,6 +555,41 @@ function pairingTable(candidate, mark) {
   }
   table.append(thead, tbody);
   return table;
+}
+
+const dash = (value) => (value === null ? "–" : String(value));
+const bondsOut = (bonds) => (bonds === null ? "no match" : `${bonds} bond${bonds === 1 ? "" : "s"} out`);
+
+function hsqcPairingTable(candidate, mark) {
+  return markedTable(
+    ["Observed 1H / 13C (ppm)", "Predicted 1H / 13C (ppm)", "Difference 1H / 13C (13C after the shift)", "Matched 1H / 13C", "Carbons"],
+    hsqcPairingRows(candidate, state.rankedCrossPeaks),
+    (row) => [
+      `${row.observedProton} / ${row.observedCarbon}`,
+      `${dash(row.predictedProton)} / ${dash(row.predictedCarbon)}`,
+      `${dash(row.protonDifference)} / ${dash(row.carbonDifference)}`,
+      `${bondsOut(row.protonBonds)} / ${bondsOut(row.carbonBonds)}`,
+      `${row.carbons}${row.second ? ", second H of a CH2" : ""}${row.overlap ? ", shares the cross peak" : ""}`,
+    ],
+    mark,
+  );
+}
+
+// `mark(atoms)` rings those carbons on the drawn structure; hovering over or focusing a row
+// marks the row's carbons.
+function pairingTable(candidate, mark) {
+  return markedTable(
+    ["Observed (ppm)", "Predicted (ppm)", "Difference", "Matched", "Carbons"],
+    pairingRows(candidate, state.rankedPeaks),
+    (row) => [
+      String(row.observed),
+      dash(row.predicted),
+      dash(row.difference),
+      bondsOut(row.bonds),
+      `${row.carbons}${row.overlap ? ", shares the peak" : ""}`,
+    ],
+    mark,
+  );
 }
 
 function filteredCandidates() {
@@ -531,9 +634,14 @@ function rankCandidates() {
       ...confirmedFrom(state.groupNames, state.ticks),
       useDept: $("use-dept").checked,
       table: state.table,
+      // The 1H table only joins a 13C table: the HSQC score needs both.
+      protonTable: state.table === null ? null : state.protonTable,
     });
     state.rankedPeaks = state.engine.readSpectra(current);
+    state.rankedCrossPeaks = state.engine.readHsqc(current) ?? [];
     state.rankedWith = state.table === null ? null : { sha256: state.tableSha256 };
+    const usedProtons = state.table !== null && state.protonTable !== null && current.hsqc !== null;
+    state.rankedWithProtons = usedProtons ? { sha256: state.protonTableSha256 } : null;
     showRanking(ranking);
   } catch (error) {
     showError("ranking-error", error);
@@ -563,6 +671,7 @@ function downloadRecord() {
       useDept: $("use-dept").checked,
       ranking: state.ranking,
       shiftTable: state.ranking === null ? null : state.rankedWith,
+      protonTable: state.ranking === null ? null : state.rankedWithProtons,
     });
     download(recordFileName(record.formula, record.queryDate), recordJson(record), "application/json");
   } catch (error) {
@@ -573,6 +682,28 @@ function downloadRecord() {
 function downloadCsv() {
   const name = recordFileName(state.search.formula, state.search.queryDate).replace(/\.json$/, "-ranking.csv");
   download(name, rankingCsv(state.ranking), "text/csv");
+}
+
+// How a re-ranked record compares with the ranking it saved.
+function reRankNote(record) {
+  if (sameRanking(record.ranking, state.ranking)) return "Re-ranked: the same result as the saved one.";
+  const savedTable = record.shiftTable?.sha256 ?? null;
+  const tableNow = state.rankedWith?.sha256 ?? null;
+  if (savedTable !== tableNow) {
+    return (
+      "Re-ranked: the result differs from the saved one, which was scored " +
+      (savedTable === null ? "without a 13C shift table." : "with a different 13C shift table.")
+    );
+  }
+  const savedProtons = record.protonTable?.sha256 ?? null;
+  const protonsNow = state.rankedWithProtons?.sha256 ?? null;
+  if (savedProtons !== protonsNow) {
+    return (
+      "Re-ranked: the result differs from the saved one, which was scored " +
+      (savedProtons === null ? "without the HSQC's 1H shift table." : "with a different 1H shift table.")
+    );
+  }
+  return "Re-ranked: the result differs from the saved one (this version of ARISE ranks differently).";
 }
 
 async function openRecord(event) {
@@ -593,20 +724,10 @@ async function openRecord(event) {
     for (const group of record.absent) state.ticks[group] = "absent";
     for (const group of record.likely) state.ticks[group] = "likely";
     readSpectra();
-    await state.tableReady; // rank with the table when it is still downloading
+    await state.tableReady; // rank with the tables when they are still downloading
     rankCandidates();
     if (record.ranking !== null && state.ranking !== null) {
-      const savedTable = record.shiftTable?.sha256 ?? null;
-      const tableNow = state.rankedWith?.sha256 ?? null;
-      setStatus(
-        "ranking-note",
-        sameRanking(record.ranking, state.ranking)
-          ? "Re-ranked: the same result as the saved one."
-          : savedTable !== tableNow
-            ? "Re-ranked: the result differs from the saved one, which was scored " +
-              (savedTable === null ? "without a 13C shift table." : "with a different 13C shift table.")
-            : "Re-ranked: the result differs from the saved one (this version of ARISE ranks differently).",
-      );
+      setStatus("ranking-note", reRankNote(record));
     }
   } catch (error) {
     showError("candidates-error", error);
@@ -615,35 +736,61 @@ async function openRecord(event) {
   }
 }
 
-// ---- the 13C shift table -----------------------------------------------------------
+// ---- the shift tables ---------------------------------------------------------------
 
 function megabytes(bytes) {
   return (bytes / 1e6).toFixed(1);
 }
 
-/** Downloads and reads the shift table; candidates are ranked without it until it is ready. */
-async function loadShiftTable() {
+// Downloads one table at `url` and reads it into the engine: {table, sha256}. `name` ("13C",
+// "1H") is for the progress messages.
+async function loadTable(url, name) {
+  const bytes = await fetchShiftTable({
+    fetchImpl: (address) => fetch(address),
+    url,
+    onProgress: ({ received, total }) => {
+      setStatus(
+        "table-status",
+        total === null
+          ? `Downloading the ${name} shift table: ${megabytes(received)} MB…`
+          : `Downloading the ${name} shift table: ${megabytes(received)} of ${megabytes(total)} MB…`,
+      );
+    },
+  });
+  const sha256 = await tableFingerprint(bytes);
+  return { table: state.engine.readShiftTable(bytes), sha256 };
+}
+
+/**
+ * Downloads and reads the shift tables, 13C first; candidates are ranked without predicted
+ * shifts until the 13C table is ready, and without the HSQC until the 1H table is too.
+ */
+async function loadShiftTables() {
   try {
-    const bytes = await fetchShiftTable({
-      fetchImpl: (url) => fetch(url),
-      url: kShiftTablePath,
-      onProgress: ({ received, total }) => {
-        setStatus(
-          "table-status",
-          total === null
-            ? `Downloading the 13C shift table: ${megabytes(received)} MB…`
-            : `Downloading the 13C shift table: ${megabytes(received)} of ${megabytes(total)} MB…`,
-        );
-      },
-    });
-    state.tableSha256 = await tableFingerprint(bytes);
-    state.table = state.engine.readShiftTable(bytes);
-    setStatus("table-status", "13C shift table ready: candidates are also scored by predicted 13C shifts.");
+    const carbon = await loadTable(kShiftTablePath, "13C");
+    state.table = carbon.table;
+    state.tableSha256 = carbon.sha256;
     if (state.ranking !== null) rankCandidates();
   } catch (error) {
     setStatus(
       "table-status",
       `The 13C shift table did not load (${error.message}): candidates are ranked without predicted shifts.`,
+    );
+    return;
+  }
+  try {
+    const proton = await loadTable(kProtonTablePath, "1H");
+    state.protonTable = proton.table;
+    state.protonTableSha256 = proton.sha256;
+    setStatus(
+      "table-status",
+      "Shift tables ready: candidates are also scored by predicted 13C shifts, and by the HSQC when you enter one.",
+    );
+    if (state.ranking !== null) rankCandidates();
+  } catch (error) {
+    setStatus(
+      "table-status",
+      `13C shift table ready. The 1H shift table did not load (${error.message}): an HSQC is not used.`,
     );
   }
 }
@@ -656,7 +803,7 @@ async function start() {
     state.engine = await loadEngine(createAriseEngine);
     state.groupNames = state.engine.groupNames();
     setStatus("engine-status", "");
-    state.tableReady = loadShiftTable();
+    state.tableReady = loadShiftTables();
   } catch (error) {
     setStatus("engine-status", `The engine did not load: ${error.message}`);
     for (const button of document.querySelectorAll("button")) button.disabled = true;
