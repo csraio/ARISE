@@ -2458,6 +2458,7 @@ TEST(CarbonFitReference, PartCChoosesByMedianThenFirstThenB1ThenSmallerW) {
 // skipped without it. ARISE_PART_C_OUT=<file> also writes every case's ranks.
 // ARISE_PART_C_DRY_FORMULAS=<n> ranks the first n BMRB formulas only, and prints counts but
 // no ranks for both sets (to check the run without seeing results).
+#ifndef __EMSCRIPTEN__  // the part C helpers it uses are native-only
 // The NMRexp labels the shipped 13C table is filled from (data/nmrexp_13c_labels.tar.gz,
 // unpacked by CMake), as extract records. The records view the file's text, so the text is kept
 // for the whole run, as in extract_records().
@@ -2525,6 +2526,7 @@ void bmrb_ranking_report(std::string_view part, const arise::predict::ShiftTable
         run_secondary(orderings, chosen, false);
     }
 }
+#endif
 
 TEST(CarbonFitReference, DISABLED_HsqcRankingPartC) {
 #ifdef __EMSCRIPTEN__
