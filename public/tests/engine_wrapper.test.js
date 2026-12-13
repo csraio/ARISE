@@ -35,6 +35,7 @@ test("wrapEngine passes every argument through in order", () => {
     suggest: (...args) => (calls.push(["suggest", args]), "[]"),
     rank: (...args) => (calls.push(["rank", args]), '{"candidates":[]}'),
     readProtons: (...args) => (calls.push(["readProtons", args]), "null"),
+    readHsqc: (...args) => (calls.push(["readHsqc", args]), "null"),
     readStructure: (...args) => (calls.push(["readStructure", args]), '{"atoms":[],"bonds":[]}'),
   };
   const engine = wrapEngine(module);
@@ -56,14 +57,16 @@ test("wrapEngine passes every argument through in order", () => {
     { candidates: [] },
   );
   assert.equal(engine.readProtons(spectra), null);
+  assert.equal(engine.readHsqc(spectra), null);
   assert.deepEqual(engine.readStructure("S"), { atoms: [], bonds: [] });
   assert.deepEqual(calls, [
     ["searchUrl", ["F"]],
     ["groupNames", []],
     ["readSpectra", [spectra]],
     ["suggest", [spectra, false]],
-    ["rank", ["F", "csv", spectra, ["p"], ["a"], ["l"], true, null]],
+    ["rank", ["F", "csv", spectra, ["p"], ["a"], ["l"], true, null, null]],
     ["readProtons", [spectra]],
+    ["readHsqc", [spectra]],
     ["readStructure", ["S"]],
   ]);
 });
@@ -75,13 +78,19 @@ test("wrapEngine passes no likely groups when none are given", () => {
   assert.deepEqual(calls[0][5], []);
 });
 
-test("wrapEngine passes a shift table to rank as the last argument", () => {
+test("wrapEngine passes the 13C and 1H shift tables to rank as its last two arguments", () => {
   const calls = [];
-  const table = { kind: "a table object from readShiftTable" };
+  const table = { kind: "a 13C table object from readShiftTable" };
+  const protonTable = { kind: "a 1H table object from readShiftTable" };
   const engine = wrapEngine({ rank: (...args) => (calls.push(args), '{"candidates":[]}') });
-  engine.rank({ formula: "F", pubchemCsv: "csv", spectra: {}, present: [], absent: [], useDept: false, table });
-  assert.equal(calls[0].length, 8);
+  const request = { formula: "F", pubchemCsv: "csv", spectra: {}, present: [], absent: [], useDept: false };
+  engine.rank({ ...request, table });
+  engine.rank({ ...request, table, protonTable });
+  assert.equal(calls[0].length, 9);
   assert.equal(calls[0][7], table);
+  assert.equal(calls[0][8], null);
+  assert.equal(calls[1][7], table);
+  assert.equal(calls[1][8], protonTable);
 });
 
 test("wrapEngine's readShiftTable returns the engine's table object", () => {

@@ -19,6 +19,9 @@
 // writes that gap-filled table (the same drop applied) as predict::ShiftTable bytes: from
 // a half for the on-demand benchmark report in tests/filter/carbon_fit_reference_test.cpp,
 // or from all of nmrshiftdb2 for the shipped table.
+//   arise_self_train_shifts --write-extract-table <extract.tsv> <out.arst>
+// writes the table of every readable record of an extract alone (no NMRexp), up to radius 4:
+// the shipped 1H table from nmrshiftdb2_1h_all.tsv (P4 part A, docs/methods/p4_hsqc.md).
 #include "arise/chem/perception.hpp"
 #include "group_shifts.hpp"
 #include "self_training.hpp"
@@ -130,6 +133,7 @@ int evaluate(const std::string& extract_path, const std::string& assigned_path,
              const std::string& base_half);
 int write_table(const std::string& extract_path, const std::string& assigned_path,
                 const std::string& base_half, const std::string& out_path);
+int write_extract_table(const std::string& extract_path, const std::string& out_path);
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -141,6 +145,9 @@ int main(int argc, char** argv) {
         }
         if (args.size() == 6 && std::string{args[1]} == "--write-table") {
             return write_table(args[2], args[3], args[4], args[5]);
+        }
+        if (args.size() == 4 && std::string{args[1]} == "--write-extract-table") {
+            return write_extract_table(args[2], args[3]);
         }
         return run(args);
     } catch (const std::exception& error) {
@@ -243,6 +250,45 @@ int evaluate(const std::string& extract_path, const std::string& assigned_path,
     return 0;
 }
 
+// Writes `bytes` to `out_path`; false (with a message) when that fails.
+bool write_bytes(const std::vector<std::byte>& bytes, const std::string& out_path) {
+    std::ofstream out(out_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),  // NOLINT(*-reinterpret-cast)
+              static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (!out) {
+        std::cerr << "cannot write " << out_path << "\n";
+        return false;
+    }
+    return true;
+}
+
+// --write-extract-table: every readable record of one extract, up to radius 4, as bytes.
+int write_extract_table(const std::string& extract_path, const std::string& out_path) {
+    const std::string text = read_file(extract_path);
+    if (text.empty()) {
+        std::cerr << "cannot read " << extract_path << "\n";
+        return 1;
+    }
+    const auto records = read_records(arise::tools::parse_shift_extract(text), false);
+    if (records.empty()) {
+        std::cerr << "no readable records in " << extract_path << "\n";
+        return 1;
+    }
+    std::vector<arise::predict::ShiftExample> examples;
+    examples.reserve(records.size());
+    for (const auto& record : records) {
+        examples.push_back({.molecule = &record.molecule, .shifts = record.shifts});
+    }
+    const auto bytes = arise::predict::ShiftTable::build(examples, 4).write();
+    if (!write_bytes(bytes, out_path)) {
+        return 1;
+    }
+    std::cerr << "[ self-training ] wrote " << out_path << ": " << records.size() << " records, "
+              << bytes.size() << " bytes\n";
+    return 0;
+}
+
 // --write-table: the gap-filled table of --evaluate, as bytes.
 int write_table(const std::string& extract_path, const std::string& assigned_path,
                 const std::string& base_half, const std::string& out_path) {
@@ -254,12 +300,7 @@ int write_table(const std::string& extract_path, const std::string& assigned_pat
     const auto filled = arise::predict::ShiftTable::build(halves.base, 4)
                             .filled_from(arise::predict::ShiftTable::build(halves.extra, 4));
     const auto bytes = filled.write();
-    std::ofstream out(out_path, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(bytes.data()),  // NOLINT(*-reinterpret-cast)
-              static_cast<std::streamsize>(bytes.size()));
-    out.close();
-    if (!out) {
-        std::cerr << "cannot write " << out_path << "\n";
+    if (!write_bytes(bytes, out_path)) {
         return 1;
     }
     std::cerr << "[ self-training ] wrote " << out_path << ": base " << base_half << " "

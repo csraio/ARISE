@@ -27,7 +27,19 @@ if(ARISE_SITE_TABLE)
         DEPENDS arise_self_train_shifts "${ARISE_CARBON_EXTRACT}" "${ARISE_NMREXP_LABELS_PATH}"
         COMMENT "Writing the site's 13C shift table (a minute or two)"
         VERBATIM)
-    add_custom_target(arise_site_table DEPENDS "${ARISE_SITE_TABLE_FILE}")
+    # The shipped 1H table (P4, docs/methods/p4_hsqc.md part A): every nmrshiftdb2 1H record,
+    # up to radius 4, for the HSQC score.
+    set(ARISE_PROTON_EXTRACT "${PROJECT_SOURCE_DIR}/tests/data/reference/nmrshiftdb2_1h_all.tsv")
+    set(ARISE_SITE_PROTON_TABLE_FILE "${PROJECT_BINARY_DIR}/data/proton_shifts.arst")
+    add_custom_command(
+        OUTPUT "${ARISE_SITE_PROTON_TABLE_FILE}"
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:arise_self_train_shifts>"
+                --write-extract-table "${ARISE_PROTON_EXTRACT}" "${ARISE_SITE_PROTON_TABLE_FILE}"
+        DEPENDS arise_self_train_shifts "${ARISE_PROTON_EXTRACT}"
+        COMMENT "Writing the site's 1H shift table"
+        VERBATIM)
+    add_custom_target(arise_site_table
+        DEPENDS "${ARISE_SITE_TABLE_FILE}" "${ARISE_SITE_PROTON_TABLE_FILE}")
 endif()
 
 # The web client as one folder to serve: the page (public/, without its tests) and the
@@ -51,6 +63,7 @@ if(ARISE_SITE_TABLE)
     add_custom_command(TARGET arise_site POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${ARISE_SITE_DIR}/data"
         COMMAND "${CMAKE_COMMAND}" -E copy "${ARISE_SITE_TABLE_FILE}"
+                "${ARISE_SITE_PROTON_TABLE_FILE}"
                 "${PROJECT_SOURCE_DIR}/tests/data/reference/NMRSHIFTDB2_LICENSE.txt"
                 "${PROJECT_SOURCE_DIR}/data/NMREXP_NOTICE.md" "${ARISE_SITE_DIR}/data/"
         VERBATIM)

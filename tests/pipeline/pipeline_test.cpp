@@ -13,10 +13,12 @@
 #include "arise/filter/groups.hpp"
 #include "arise/filter/proton_groups.hpp"
 #include "arise/io/carbon_csv.hpp"
+#include "arise/io/correlation_csv.hpp"
 #include "arise/io/pasted_peaks.hpp"
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
 #include "group_shifts.hpp"
@@ -492,6 +494,8 @@ arise::pipeline::RankedCandidate expected_candidate(const DirectRanking& direct,
         .environments_most = fit.environments_most,
         .notes = fit.notes,
         .prediction = std::nullopt,
+        .hsqc = std::nullopt,
+        .combined = std::nullopt,
     };
 }
 
@@ -513,6 +517,8 @@ arise::pipeline::RankedCandidate expected_soft(
         .environments_most = fit.environments_most,
         .notes = fit.notes,
         .prediction = std::nullopt,
+        .hsqc = std::nullopt,
+        .combined = std::nullopt,
     };
 }
 
@@ -655,6 +661,248 @@ TEST(PipelineRank, WithoutATableNothingIsScoredAndTheOrderIsTheCarbonFits) {
         return list;
     };
     EXPECT_EQ(by_cid(scored.value().candidates), by_cid(plain.value().candidates));
+}
+
+// ---- rank with predicted 13C shifts and an HSQC (P4 part C) ---------------------------
+
+// A 1H table from the same named molecules as small_table: every carbon with hydrogens at
+// 0.5 ppm x (its symmetry class + 1), arbitrary numbers inside the 1H window.
+arise::predict::ShiftTable small_proton_table() {
+    static const std::vector<arise::chem::Molecule> molecules = [] {
+        std::vector<arise::chem::Molecule> read;
+        for (const auto* name : {"Ethyl Acetate", "1,4-Dioxane", "Gamma-Butyrolactone"}) {
+            auto molecule = arise::chem::parse_smiles(compound_smiles(name));
+            EXPECT_TRUE(molecule.ok()) << name;
+            if (molecule.ok()) {
+                read.push_back(std::move(molecule).value());
+            }
+        }
+        return read;
+    }();
+    std::vector<std::vector<std::optional<arise::core::Ppm>>> shifts;
+    shifts.reserve(molecules.size());
+    for (const auto& molecule : molecules) {
+        const auto classes = arise::chem::symmetry_classes(molecule);
+        auto& mine = shifts.emplace_back(molecule.atoms().size());
+        for (std::size_t atom = 0; atom < mine.size(); ++atom) {
+            if (molecule.atoms()[atom].element == arise::chem::Element::C &&
+                molecule.hydrogen_count(atom) > 0) {
+                mine[atom] = arise::core::Ppm{0.5 * static_cast<double>(classes[atom] + 1)};
+            }
+        }
+    }
+    std::vector<arise::predict::ShiftExample> examples;
+    examples.reserve(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        examples.push_back({.molecule = &molecules[i], .shifts = shifts[i]});
+    }
+    return arise::predict::ShiftTable::build(examples, 4);
+}
+
+// Illustrative cross peaks, not measured data: 1H shift, then 13C shift.
+constexpr std::string_view kSomeHsqc = "4.1\t60.5\n2.0\t21.0\n1.2\t14.2\n3.7\t67.0\n";
+
+SpectraText with_hsqc(TextFormat format, std::string text) {
+    auto spectra = some_spectrum();
+    spectra.hsqc = SpectrumText{.format = format, .text = std::move(text)};
+    return spectra;
+}
+
+SpectraText some_hsqc_spectra() {
+    return with_hsqc(TextFormat::Pasted, std::string{kSomeHsqc});
+}
+
+TEST(PipelineReadHsqc, NoHsqcIsNone) {
+    const auto hsqc = arise::pipeline::read_hsqc(some_spectrum());
+    ASSERT_TRUE(hsqc.ok()) << hsqc.error().message;
+    EXPECT_FALSE(hsqc.value().has_value());
+}
+
+TEST(PipelineReadHsqc, CsvAndPastedTextGiveTheIoReadersPeaks) {
+    std::string csv = "h_ppm,c_ppm\n" + std::string{kSomeHsqc};
+    std::replace(csv.begin(), csv.end(), '\t', ',');
+    const auto pasted = arise::pipeline::read_hsqc(some_hsqc_spectra());
+    const auto from_csv = arise::pipeline::read_hsqc(with_hsqc(TextFormat::Csv, csv));
+    ASSERT_TRUE(pasted.ok()) << pasted.error().message;
+    ASSERT_TRUE(from_csv.ok()) << from_csv.error().message;
+    const auto& pasted_peaks = pasted.value();
+    const auto& csv_peaks = from_csv.value();
+    ASSERT_TRUE(pasted_peaks.has_value() && csv_peaks.has_value());
+    EXPECT_EQ(pasted_peaks, csv_peaks);
+    EXPECT_EQ(pasted_peaks.value_or(std::vector<arise::io::CorrelationPeak>{}),
+              arise::io::parse_pasted_hsqc(kSomeHsqc).value());
+    EXPECT_EQ(csv_peaks.value_or(std::vector<arise::io::CorrelationPeak>{}),
+              arise::io::parse_hsqc_csv(csv).value());
+}
+
+TEST(PipelineReadHsqc, ErrorsNameTheSpectrumAndKeepTheirCode) {
+    const auto parse = arise::pipeline::read_hsqc(with_hsqc(TextFormat::Pasted, "7,28 128.4\n"));
+    ASSERT_FALSE(parse.ok());
+    EXPECT_EQ(parse.error().code, ErrorCode::ParseError);
+    EXPECT_TRUE(parse.error().message.starts_with("HSQC spectrum: line 1"))
+        << parse.error().message;
+    const auto range = arise::pipeline::read_hsqc(with_hsqc(TextFormat::Pasted, "128.4 7.28\n"));
+    ASSERT_FALSE(range.ok());
+    EXPECT_EQ(range.error().code, ErrorCode::OutOfRange);
+    EXPECT_TRUE(range.error().message.starts_with("HSQC spectrum: line 1"))
+        << range.error().message;
+}
+
+TEST(PipelineRank, TheHsqcWeightAndOptionsAreThoseChosenInP4PartC) {
+    // docs/results.md, P4 part C: 13C + 2 x HSQC with the per-sample 13C offset of variant B2, the
+    // other HSQC score options at their defaults.
+    EXPECT_EQ(arise::pipeline::kHsqcWeight, 2.0);
+    const auto options = arise::pipeline::hsqc_options();
+    const arise::predict::HsqcScoreOptions defaults;
+    EXPECT_TRUE(options.fit_carbon_offset);
+    EXPECT_EQ(options.carbon_expected_error, defaults.carbon_expected_error);
+    EXPECT_EQ(options.proton_expected_error, defaults.proton_expected_error);
+    EXPECT_EQ(options.cap, defaults.cap);
+    EXPECT_EQ(options.unknown, defaults.unknown);
+    EXPECT_EQ(options.carbon_predict.max_radius, defaults.carbon_predict.max_radius);
+    EXPECT_EQ(options.carbon_predict.min_molecules, defaults.carbon_predict.min_molecules);
+    EXPECT_EQ(options.proton_predict.max_radius, defaults.proton_predict.max_radius);
+    EXPECT_EQ(options.proton_predict.min_molecules, defaults.proton_predict.min_molecules);
+}
+
+// predict::score_hsqc on `smiles` directly, with the pipeline's options.
+std::optional<arise::predict::HsqcScore> direct_hsqc(const std::string& smiles,
+                                                     const arise::predict::ShiftTable& carbon,
+                                                     const arise::predict::ShiftTable& proton) {
+    const auto molecule = arise::chem::parse_smiles(smiles);
+    const auto peaks = arise::io::parse_pasted_hsqc(kSomeHsqc);
+    if (!molecule.ok() || !peaks.ok()) {
+        ADD_FAILURE() << smiles;
+        return std::nullopt;
+    }
+    const auto scored = arise::predict::score_hsqc(molecule.value(), peaks.value(), carbon, proton,
+                                                   arise::pipeline::hsqc_options());
+    EXPECT_TRUE(scored.ok()) << smiles;
+    return scored.ok() ? std::optional{scored.value()} : std::nullopt;
+}
+
+// A candidate's HSQC score: none when eliminated, else score_hsqc's own, and the combined
+// score is the 13C score plus kHsqcWeight times it.
+void expect_hsqc_score(const arise::pipeline::RankedCandidate& candidate,
+                       const arise::predict::ShiftTable& carbon,
+                       const arise::predict::ShiftTable& proton) {
+    SCOPED_TRACE("CID " + std::to_string(candidate.cid));
+    if (candidate.verdict.tier == Tier::Eliminated) {
+        EXPECT_FALSE(candidate.hsqc.has_value());
+        EXPECT_FALSE(candidate.combined.has_value());
+        return;
+    }
+    const auto direct = direct_hsqc(candidate.smiles, carbon, proton);
+    EXPECT_EQ(candidate.hsqc, direct);
+    ASSERT_TRUE(direct.has_value() && candidate.prediction.has_value());
+    const double expected =
+        candidate.prediction.value_or(arise::predict::CarbonScore{}).score +
+        (arise::pipeline::kHsqcWeight * direct.value_or(arise::predict::HsqcScore{}).score);
+    EXPECT_EQ(candidate.combined, std::optional{expected});
+}
+
+TEST(PipelineRank, WithAnHsqcScoresEveryCandidateNotEliminatedAsScoreHsqcDoes) {
+    const auto carbon = small_table();
+    const auto proton = small_proton_table();
+    const auto broken = arise::test::syntax_case("aromatic lowercase atom after a Kekule ring");
+    const std::string csv = pubchem_csv(same_formula()) + "999999999,\"" + broken + "\"\n";
+    const ConfirmedGroups ketone{.present = {arise::chem::Group::Ketone}, .absent = {}};
+    const auto ranking = rank(formula_of_same_formula(), csv, some_hsqc_spectra(), ketone,
+                              kDefaults, carbon, proton);
+    ASSERT_TRUE(ranking.ok()) << ranking.error().message;
+    std::size_t scored = 0;
+    for (const auto& candidate : ranking.value().candidates) {
+        scored += expect_prediction(candidate, carbon);
+        expect_hsqc_score(candidate, carbon, proton);
+    }
+    EXPECT_EQ(scored, 1U);  // acetone: the oxide lacks the ketone, the third does not read
+}
+
+// Adjacent candidates `a` then `b` are in order: tier, then combined score, then cleaned
+// order (`place` of a CID). Returns whether 13C alone would have put them the other way.
+template <typename Place>
+bool expect_in_combined_order(const arise::pipeline::RankedCandidate& a,
+                              const arise::pipeline::RankedCandidate& b, const Place& place) {
+    EXPECT_LE(a.verdict.tier, b.verdict.tier) << a.cid << " " << b.cid;
+    if (a.verdict.tier != b.verdict.tier || !a.combined.has_value() || !b.combined.has_value() ||
+        !a.prediction.has_value() || !b.prediction.has_value()) {
+        return false;
+    }
+    EXPECT_LE(*a.combined, *b.combined) << a.cid << " " << b.cid;
+    if (*a.combined == *b.combined) {
+        EXPECT_LT(place(a.cid), place(b.cid)) << a.cid << " " << b.cid;
+    }
+    return a.prediction->score > b.prediction->score;
+}
+
+// The PubChem names ("CID <number>") of `csv`'s candidates, in cleaned order.
+std::vector<std::string> cleaned_names(const std::string& csv) {
+    const auto imported = arise::io::import_pubchem_csv(csv);
+    EXPECT_TRUE(imported.ok());
+    std::vector<std::string> names;
+    if (imported.ok()) {
+        for (const auto& candidate : imported.value().candidates) {
+            names.push_back(candidate.name);
+        }
+    }
+    return names;
+}
+
+TEST(PipelineRank, WithAnHsqcOrdersByTierThenCombinedScoreThenCleanedOrder) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto ranking = rank("C4H8O2", csv, some_hsqc_spectra(), no_groups(), kDefaults,
+                              small_table(), small_proton_table());
+    ASSERT_TRUE(ranking.ok()) << ranking.error().message;
+    const auto cleaned = cleaned_names(csv);
+    const auto place = [&](std::uint64_t cid) {
+        const auto at = std::find(cleaned.begin(), cleaned.end(), "CID " + std::to_string(cid));
+        EXPECT_NE(at, cleaned.end()) << cid;
+        return at - cleaned.begin();
+    };
+    const auto& candidates = ranking.value().candidates;
+    ASSERT_EQ(candidates.size(), cleaned.size());
+    ASSERT_GT(candidates.size(), 10U);
+    bool differs_from_13c_alone = false;
+    for (std::size_t i = 1; i < candidates.size(); ++i) {
+        differs_from_13c_alone =
+            expect_in_combined_order(candidates[i - 1], candidates[i], place) ||
+            differs_from_13c_alone;
+    }
+    // The HSQC changes the order somewhere, so the test would notice it being ignored.
+    EXPECT_TRUE(differs_from_13c_alone);
+}
+
+TEST(PipelineRank, WithoutAnHsqcThe1HTableChangesNothing) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto carbon = small_table();
+    const auto with_1h_table =
+        rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults, carbon, small_proton_table());
+    const auto without = rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults, carbon);
+    ASSERT_TRUE(with_1h_table.ok()) << with_1h_table.error().message;
+    ASSERT_TRUE(without.ok()) << without.error().message;
+    EXPECT_EQ(with_1h_table.value(), without.value());
+}
+
+TEST(PipelineRank, WithoutA1HTableAnHsqcIsNotUsed) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto carbon = small_table();
+    const auto with_hsqc_only =
+        rank("C4H8O2", csv, some_hsqc_spectra(), no_groups(), kDefaults, carbon);
+    const auto plain = rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults, carbon);
+    ASSERT_TRUE(with_hsqc_only.ok() && plain.ok());
+    EXPECT_EQ(with_hsqc_only.value(), plain.value());
+    for (const auto& candidate : with_hsqc_only.value().candidates) {
+        EXPECT_FALSE(candidate.hsqc.has_value()) << candidate.cid;
+    }
+}
+
+TEST(PipelineRank, AnHsqcThatDoesNotReadIsAnErrorWhenItWouldBeUsed) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto ranking = rank("C4H8O2", csv, with_hsqc(TextFormat::Pasted, "7,28 128.4\n"),
+                              no_groups(), kDefaults, small_table(), small_proton_table());
+    ASSERT_FALSE(ranking.ok());
+    EXPECT_EQ(ranking.error().code, ErrorCode::ParseError);
+    EXPECT_TRUE(ranking.error().message.starts_with("HSQC spectrum:")) << ranking.error().message;
 }
 
 TEST(PipelineRank, ALikelyGroupBackBurnersAndKeepsTheCarbonFit) {

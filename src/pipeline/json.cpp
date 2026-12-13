@@ -11,13 +11,18 @@ namespace {
 
 // A shift as the engine's messages write it: fixed-point, six decimals at most, trailing
 // zeros dropped; "-0" becomes "0".
-std::string number(core::Ppm shift) {
-    std::string text = std::to_string(shift.value());
+// `value` with at most six decimals, trailing zeros dropped.
+std::string decimal(double value) {
+    std::string text = std::to_string(value);
     text.erase(text.find_last_not_of('0') + 1);
     if (text.back() == '.') {
         text.pop_back();
     }
     return text == "-0" ? "0" : text;
+}
+
+std::string number(core::Ppm shift) {
+    return decimal(shift.value());
 }
 
 std::string number(std::size_t value) {
@@ -123,6 +128,29 @@ std::string prediction(const std::optional<predict::CarbonScore>& p) {
            "}";
 }
 
+std::string optional_shift(const std::optional<core::Ppm>& shift) {
+    return shift ? number(*shift) : std::string{"null"};
+}
+
+std::string slot(const predict::HsqcSlot& s) {
+    return "{\"atoms\":" + array(s.atoms, [](std::size_t atom) { return number(atom); }) +
+           ",\"carbon\":" + optional_shift(s.carbon) + ",\"proton\":" + optional_shift(s.proton) +
+           ",\"carbon_radius\":" + number(s.carbon_radius) +
+           ",\"proton_radius\":" + number(s.proton_radius) +
+           ",\"second\":" + (s.second ? "true" : "false") + ",\"peak\":" + number(s.peak) +
+           ",\"cost\":" + rate(s.cost) + ",\"overlap\":" + (s.overlap ? "true" : "false") + "}";
+}
+
+std::string hsqc(const std::optional<predict::HsqcScore>& h) {
+    if (!h) {
+        return "null";
+    }
+    return "{\"score\":" + rate(h->score) + ",\"unexplained\":" + number(h->unexplained) +
+           ",\"overlaps\":" + number(h->overlaps) +
+           ",\"carbon_offset\":" + number(h->carbon_offset) +
+           ",\"slots\":" + array(h->slots, slot) + "}";
+}
+
 std::string candidate(const RankedCandidate& c) {
     return "{\"cid\":" + std::to_string(c.cid) + ",\"smiles\":" + json_string(c.smiles) +
            ",\"tier\":" + json_string(filter::to_string(c.verdict.tier)) +
@@ -130,7 +158,8 @@ std::string candidate(const RankedCandidate& c) {
            ",\"assumed_overlaps\":" + number(c.assumed_overlaps) +
            ",\"environments_fewest\":" + number(c.environments_fewest) +
            ",\"environments_most\":" + number(c.environments_most) +
-           ",\"prediction\":" + prediction(c.prediction) + "}";
+           ",\"prediction\":" + prediction(c.prediction) + ",\"hsqc\":" + hsqc(c.hsqc) +
+           ",\"combined\":" + (c.combined ? rate(*c.combined) : std::string{"null"}) + "}";
 }
 
 // The evidence of `group` from both spectra, 13C first, comma-separated ("" if none).
@@ -245,6 +274,17 @@ std::string to_json(std::span<const io::ObservedPeak> peaks) {
 
 std::string protons_json(const std::optional<std::vector<io::ObservedPeak>>& peaks) {
     return peaks.has_value() ? to_json(std::span<const io::ObservedPeak>{*peaks}) : "null";
+}
+
+std::string hsqc_json(const std::optional<std::vector<io::CorrelationPeak>>& peaks) {
+    if (!peaks.has_value()) {
+        return "null";
+    }
+    return array(*peaks, [](const io::CorrelationPeak& p) {
+        return "{\"proton\":" + number(p.proton) + ",\"carbon\":" + number(p.carbon) +
+               ",\"intensity\":" + (p.intensity ? decimal(*p.intensity) : std::string{"null"}) +
+               "}";
+    });
 }
 
 std::string to_json(const Ranking& ranking) {
