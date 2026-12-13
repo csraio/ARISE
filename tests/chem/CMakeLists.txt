@@ -9,6 +9,7 @@ add_executable(arise_chem_tests
 target_link_libraries(arise_chem_tests
     PRIVATE
         arise::chem
+        arise::hmbc
         arise::io
         arise_group_shifts
         arise_test_fixtures

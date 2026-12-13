@@ -7,6 +7,7 @@
 
 #include "arise/chem/molecule.hpp"
 #include "arise/chem/perception.hpp"
+#include "arise/hmbc/partners.hpp"
 #include "arise/io/carbon_csv.hpp"
 #include "arise/io/peak_csv.hpp"
 #include "bmrb_cases.hpp"
@@ -408,7 +409,9 @@ void add_gaps(const arise::test::BmrbCase& one, Gaps& gaps) {
     }
 }
 
-void print_coordinate_gaps() {
+// The gaps of every BMRB spectrum with an HMBC list, leaving out (and, when `report`,
+// naming) those with a list ARISE's readers reject.
+Gaps coordinate_gaps(bool report) {
     Gaps gaps;
     for (const auto& one : arise::test::bmrb_cases()) {
         if (one.list("HMBC").empty()) {
@@ -416,14 +419,37 @@ void print_coordinate_gaps() {
         }
         const auto rejected = rejected_lists(one);
         if (!rejected.empty()) {
-            std::cout << "[ P5 part A ] BMRB " << one.id() << " left out of the gaps: " << rejected
-                      << "list outside ARISE's shift windows (" << one.list("HMBC").size()
-                      << " HMBC cross peaks)\n";
+            if (report) {
+                std::cout << "[ P5 part A ] BMRB " << one.id()
+                          << " left out of the gaps: " << rejected
+                          << "list outside ARISE's shift windows (" << one.list("HMBC").size()
+                          << " HMBC cross peaks)\n";
+            }
             ++gaps.unreadable;
             continue;
         }
         add_gaps(one, gaps);
     }
+    return gaps;
+}
+
+// The method's tolerance rule (part B): the 95th percentile, rounded up to the next 0.01 ppm.
+double tolerance_by_rule(std::vector<double> gaps) {
+    std::sort(gaps.begin(), gaps.end());
+    return std::ceil(nearest_rank(gaps, 0.95) * 100.0) / 100.0;
+}
+
+TEST(HmbcReference, TolerancesAreThePartAPercentiles) {
+    const auto gaps = coordinate_gaps(false);
+    ASSERT_FALSE(gaps.proton.empty());
+    ASSERT_FALSE(gaps.carbon.empty());
+    const arise::hmbc::MatchOptions defaults;
+    EXPECT_NEAR(defaults.proton_tolerance.value(), tolerance_by_rule(gaps.proton), 1e-12);
+    EXPECT_NEAR(defaults.carbon_tolerance.value(), tolerance_by_rule(gaps.carbon), 1e-12);
+}
+
+void print_coordinate_gaps() {
+    const auto gaps = coordinate_gaps(true);
     std::cout << "[ P5 part A ] BMRB: " << gaps.unreadable
               << " spectra left out of the gaps (a list ARISE's readers reject)\n";
     print_gaps("13C coordinate to the nearest 1D 13C peak", gaps.carbon, gaps.no_carbon_list);
