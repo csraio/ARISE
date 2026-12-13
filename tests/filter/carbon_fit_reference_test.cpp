@@ -27,6 +27,7 @@
 #include "benchmark_fixtures.hpp"
 #include "bmrb_cases.hpp"
 #include "group_shifts.hpp"
+#include "nmrexp_fixture.hpp"
 #include "reference_fixtures.hpp"
 
 #include <gtest/gtest.h>
@@ -2172,9 +2173,10 @@ Structures bmrb_structures(const std::vector<arise::test::BmrbCase>& all) {
 }
 
 void write_case_ranks(const std::vector<CaseRanks>& cases, const std::vector<Ordering>& orderings,
-                      const std::string& path) {
+                      const std::string& path, std::string_view part) {
     std::ofstream out(path);
-    out << "# P4 part C, the true structure's worst-case rank per BMRB case and ordering "
+    out << "# P4 " << part
+        << ", the true structure's worst-case rank per BMRB case and ordering "
            "(docs/methods/p4_hsqc.md).\ncase\thalf\tformula\tcandidates";
     for (const auto& ordering : orderings) {
         out << '\t' << ordering.name;
@@ -2192,15 +2194,16 @@ void write_case_ranks(const std::vector<CaseRanks>& cases, const std::vector<Ord
 }
 
 void print_bmrb_results(const std::vector<CaseRanks>& ranked,
-                        const std::vector<Ordering>& orderings, std::size_t chosen) {
-    std::cout << "[ part C ] tuning half (odd entries):\n";
+                        const std::vector<Ordering>& orderings, std::size_t chosen,
+                        std::string_view part) {
+    std::cout << "[ " << part << " ] tuning half (odd entries):\n";
     for (std::size_t i = 0; i < orderings.size(); ++i) {
         std::cout << "  " << orderings[i].name << ": " << rank_summary(ranks_under(ranked, true, i))
                   << "\n";
     }
     const std::size_t hsqc_alone = kHsqcAlone + orderings[chosen].variant;
-    std::cout << "[ part C ] chosen on the tuning half: " << orderings[chosen].name
-              << "\n[ part C ] held-out half (even entries), scored once:\n";
+    std::cout << "[ " << part << " ] chosen on the tuning half: " << orderings[chosen].name
+              << "\n[ " << part << " ] held-out half (even entries):\n";
     for (const auto i : {kTierAlone, kCarbonAlone, hsqc_alone, chosen}) {
         std::cout << "  " << orderings[i].name << ": "
                   << rank_summary(ranks_under(ranked, false, i)) << "\n";
@@ -2455,10 +2458,20 @@ TEST(CarbonFitReference, PartCChoosesByMedianThenFirstThenB1ThenSmallerW) {
 // skipped without it. ARISE_PART_C_OUT=<file> also writes every case's ranks.
 // ARISE_PART_C_DRY_FORMULAS=<n> ranks the first n BMRB formulas only, and prints counts but
 // no ranks for both sets (to check the run without seeing results).
-TEST(CarbonFitReference, DISABLED_HsqcRankingPartC) {
-#ifdef __EMSCRIPTEN__
-    GTEST_SKIP() << "measured natively over the snapshot release";
-#else
+// The NMRexp labels the shipped 13C table is filled from (data/nmrexp_13c_labels.tar.gz,
+// unpacked by CMake), as extract records.
+std::vector<arise::tools::ShiftRecord> nmrexp_label_records() {
+    const auto text = read_text_file(std::string{arise::test::kNmrexpLabelsPath});
+    EXPECT_FALSE(text.empty()) << "cannot read " << arise::test::kNmrexpLabelsPath;
+    return arise::tools::parse_shift_extract(text);
+}
+
+// The BMRB ranking of part C (`part` names it in the output) with `carbon` as the 13C table,
+// the 1H table trained on every 1H extract record without a BMRB structure, and the snapshot
+// release unpacked in ARISE_SNAPSHOT_DIR. `table_note` says how the 13C table was built; the
+// secondary set is run only when `secondary`.
+void bmrb_ranking_report(std::string_view part, const arise::predict::ShiftTable& carbon,
+                         const std::string& table_note, bool secondary) {
     const char* dir_text = std::getenv("ARISE_SNAPSHOT_DIR");  // NOLINT(concurrency-mt-unsafe)
     if (dir_text == nullptr) {
         GTEST_SKIP() << "set ARISE_SNAPSHOT_DIR to the unpacked snapshot release";
@@ -2467,11 +2480,9 @@ TEST(CarbonFitReference, DISABLED_HsqcRankingPartC) {
     const auto formulas = snapshot_formulas(dir);
     ASSERT_FALSE(formulas.empty()) << "no manifest in " << dir;
     const auto& all = arise::test::bmrb_cases();
-    const auto excluded = bmrb_structures(all);
-    std::size_t carbon_left_out = 0;
     std::size_t proton_left_out = 0;
-    const auto carbon = train_from(extract_records(), std::nullopt, excluded, carbon_left_out);
-    const auto proton = train_from(proton_records(), std::nullopt, excluded, proton_left_out);
+    const auto proton =
+        train_from(proton_records(), std::nullopt, bmrb_structures(all), proton_left_out);
     CaseSkips skips;
     std::vector<HsqcCase> cases;
     for (const auto& one : all) {
@@ -2482,14 +2493,14 @@ TEST(CarbonFitReference, DISABLED_HsqcRankingPartC) {
     }
     const auto orderings = part_c_orderings();
     const std::size_t dry = env_count("ARISE_PART_C_DRY_FORMULAS");
-    const auto ranked = rank_bmrb_cases(
-        cases, dir, {.carbon = &carbon.table, .proton = &proton.table}, orderings, dry, skips);
+    const auto ranked = rank_bmrb_cases(cases, dir, {.carbon = &carbon, .proton = &proton.table},
+                                        orderings, dry, skips);
     const auto tuning = static_cast<std::size_t>(
         std::count_if(ranked.begin(), ranked.end(), [](const CaseRanks& c) { return c.tuning; }));
-    std::cout << "[ part C ] " << all.size() << " BMRB cases; tables leave out " << carbon_left_out
-              << " 13C and " << proton_left_out
-              << " 1H extract records with a BMRB structure\n[ part C ] ranked " << ranked.size()
-              << " (" << tuning << " tuning, " << ranked.size() - tuning
+    std::cout << "[ " << part << " ] " << all.size() << " BMRB cases; " << table_note
+              << "; the 1H table leaves out " << proton_left_out
+              << " 1H extract records with a BMRB structure\n[ " << part << " ] ranked "
+              << ranked.size() << " (" << tuning << " tuning, " << ranked.size() - tuning
               << " held out); not ranked: " << skips.no_carbon_list << " no 13C list, "
               << skips.no_hsqc_list << " no HSQC list, " << skips.unreadable
               << " structure not read as BMRB gives it, " << skips.no_snapshot
@@ -2497,17 +2508,58 @@ TEST(CarbonFitReference, DISABLED_HsqcRankingPartC) {
               << " true structure not among the cleaned candidates; " << skips.several_truths
               << " ranked with several true candidates\n";
     if (dry > 0) {
-        run_secondary(orderings, kFirstCombined, true);
+        if (secondary) {
+            run_secondary(orderings, kFirstCombined, true);
+        }
         return;
     }
     ASSERT_GT(tuning, 0U);
     ASSERT_GT(ranked.size(), tuning);
     if (const char* out = std::getenv("ARISE_PART_C_OUT")) {  // NOLINT(concurrency-mt-unsafe)
-        write_case_ranks(ranked, orderings, out);
+        write_case_ranks(ranked, orderings, out, part);
     }
     const std::size_t chosen = chosen_ordering(ranked, orderings);
-    print_bmrb_results(ranked, orderings, chosen);
-    run_secondary(orderings, chosen, false);
+    print_bmrb_results(ranked, orderings, chosen, part);
+    if (secondary) {
+        run_secondary(orderings, chosen, false);
+    }
+}
+
+TEST(CarbonFitReference, DISABLED_HsqcRankingPartC) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the snapshot release";
+#else
+    std::size_t left_out = 0;
+    const auto carbon = train_from(extract_records(), std::nullopt,
+                                   bmrb_structures(arise::test::bmrb_cases()), left_out);
+    bmrb_ranking_report("part C", carbon.table,
+                        "the 13C table leaves out " + std::to_string(left_out) +
+                            " 13C extract records with a BMRB structure",
+                        true);
+#endif
+}
+
+// Part C2 (docs/methods/p4_hsqc.md): part C's BMRB ranking with the 13C table built as the
+// shipped one (arise_self_train_shifts --write-table, base "all"): the extract, its gaps
+// filled from the NMRexp labels, both without BMRB structures.
+TEST(CarbonFitReference, DISABLED_HsqcRankingShippedTable) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the snapshot release";
+#else
+    const auto excluded = bmrb_structures(arise::test::bmrb_cases());
+    std::size_t extract_left_out = 0;
+    std::size_t labels_left_out = 0;
+    const auto base = train_from(extract_records(), std::nullopt, excluded, extract_left_out);
+    const auto labels = nmrexp_label_records();
+    ASSERT_FALSE(labels.empty());
+    const auto filler = train_from(labels, std::nullopt, excluded, labels_left_out);
+    const auto carbon = base.table.filled_from(filler.table);
+    bmrb_ranking_report("part C2", carbon,
+                        "the 13C table (extract filled from " + std::to_string(labels.size()) +
+                            " NMRexp labels) leaves out " + std::to_string(extract_left_out) +
+                            " extract records and " + std::to_string(labels_left_out) +
+                            " NMRexp labels with a BMRB structure",
+                        false);
 #endif
 }
 

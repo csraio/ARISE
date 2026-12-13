@@ -2,8 +2,9 @@ name: P4 HSQC ranking (by hand)
 
 # P4 part C: ranks BMRB's cases among their formula's PubChem candidates by 13C alone and by
 # 13C plus HSQC (method in docs/methods/p4_hsqc.md). Started by hand only: "Run workflow" on
-# GitHub (`gh workflow run p4-hsqc-ranking.yml`), or the label `run-p4-ranking` on a pull
-# request, so it never runs on an ordinary pull request push or blocks CI. Its report is
+# GitHub (`gh workflow run p4-hsqc-ranking.yml`), or a label on a pull request
+# (`run-p4-ranking` for part C, `run-p4-shipped-table` for part C2, the same ranking with the
+# shipped 13C table), so it never runs on an ordinary pull request push or blocks CI. Its report is
 # uploaded as an artifact and reaches main only through a normal pull request.
 on:
   workflow_dispatch:
@@ -12,6 +13,10 @@ on:
         description: "Only the first N BMRB formulas, counts only (0 = the real run)"
         required: false
         default: "0"
+      report:
+        description: "part-c (nmrshiftdb2 13C table) or part-c2 (the shipped 13C table)"
+        required: false
+        default: "part-c"
   pull_request:
     types: [labeled]
 
@@ -25,7 +30,10 @@ concurrency:
 jobs:
   ranking:
     name: rank BMRB cases with 13C and HSQC
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-p4-ranking'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'run-p4-ranking' ||
+      github.event.label.name == 'run-p4-shipped-table'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -67,13 +75,19 @@ jobs:
           ARISE_SNAPSHOT_DIR: snap
           ARISE_PART_C_OUT: report/cases.tsv
           ARISE_PART_C_DRY_FORMULAS: ${{ inputs.dry_formulas || '0' }}
+          REPORT: ${{ inputs.report || (github.event.label.name == 'run-p4-shipped-table' && 'part-c2') || 'part-c' }}
         run: |
           set -eu
+          case "$REPORT" in
+            part-c) test_name='*HsqcRankingPartC' ;;
+            part-c2) test_name='*HsqcRankingShippedTable' ;;
+            *) echo "unknown report '$REPORT'" >&2; exit 2 ;;
+          esac
           mkdir report
           {
-            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF."
+            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF, report $REPORT."
             build/release/tests/filter/arise_filter_tests --gtest_also_run_disabled_tests \
-              --gtest_filter='*HsqcRankingPartC*'
+              --gtest_filter="$test_name"
           } > report/report.txt 2>&1 || status=$?
           cat report/report.txt
           exit "${status:-0}"
