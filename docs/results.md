@@ -618,8 +618,79 @@ table as `data/proton_shifts.arst`, written by `arise_self_train_shifts
 measured above (sha256 `1b02bb6b…3bb43`). With the 13C table that is 34.1 MB, inside the
 40 MB budget.
 
-One difference from part C is not measured: the page's 13C table is nmrshiftdb2 with its gaps
-filled from NMRexp (P3), while part C used nmrshiftdb2 alone. The filled table lowered the
-13C error and improved the P2b ranking (P3, above), but the weight 2 was chosen with the
-unfilled one. Whether the best weight moves with the filled table is a question for new data,
-with the larger weights in `docs/future_work.md`.
+The page's 13C table is nmrshiftdb2 with its gaps filled from NMRexp (P3), while part C used
+nmrshiftdb2 alone. Part C2 (next section) measures the page's own configuration: the tuning
+half chooses the same weight and variant with the filled table.
+
+## P4 part C2: part C with the shipped 13C table (2026-12-13)
+
+Method fixed beforehand: `docs/methods/p4_hsqc.md`, part C2 (committed in `812bb23` before any
+C2 result; before the real run the report was run only in the counts-only mode, on Actions
+and locally). Part C's results had been seen, so the held-out numbers here **describe** what
+the page does; they do not confirm the weight. Workflow run 49074678413
+(`.github/workflows/p4-hsqc-ranking.yml`, dispatched with `report=part-c2` on branch
+`feat/p4-filled-table-ranking`, commit `4f7433f`; the report took 101 s). Same snapshot release,
+cases, split and grid as part C. The report and every case's ranks are in
+`docs/data/p4_ranking_shipped/`.
+
+**The 13C table** is built like the shipped one: the nmrshiftdb2 extract, its gaps filled
+from the 677,851 NMRexp labels. Left out: 1,299 extract records and 58 NMRexp labels whose
+structure is a BMRB case's. The 1H table is part C's. The same 551 cases were ranked (292
+tuning, 259 held out), with the same cases left out as in part C.
+
+**Tuning half (292 cases)**, median / 90th percentile / worst; first; top 10:
+
+| Ordering | B1 (no 13C offset) | B2 (13C offset fitted) |
+|---|---|---|
+| 13C alone | 23 / 278 / 3208; 40; 115 | (no HSQC) |
+| HSQC alone | 20 / 240 / 3208; 42; 113 | 14 / 195 / 3208; 65; 134 |
+| 13C + 0.5 × HSQC | 20 / 168 / 1906; 48; 122 | 16 / 150 / 1252; 47; 132 |
+| 13C + 1 × HSQC | 18 / 163 / 1796; 47; 123 | 13 / 138 / 1143; 51; 134 |
+| **13C + 2 × HSQC** | 19 / 159 / 1892; 45; 121 | **13 / 138 / 1117; 57; 138** |
+
+The rule chooses **13C + 2 × HSQC, B2**, as in part C.
+
+**Held-out half (259 cases)**, with part C's figures beside them:
+
+| Ordering | C2 (filled table) | Part C (nmrshiftdb2 only) |
+|---|---|---|
+| Tier alone | 552 / 3255 / 7872; 0; 6 | 552 / 3255 / 7872; 0; 6 |
+| 13C alone | 21 / 407 / 4890; 30; 103 | 29 / 471 / 4891; 25; 97 |
+| HSQC alone, B2 | 13 / 206 / 4890; 42; 112 | 15 / 260 / 4890; 40; 110 |
+| **13C + 2 × HSQC, B2** | **15 / 164 / 4890; 36; 113** | 15 / 208 / 4890; 35; 110 |
+
+Case by case, C2 against part C on the held-out half:
+- 13C + 2 × HSQC, B2: **143 better, 90 the same, 26 worse**;
+- 13C alone: 170 better, 64 the same, 25 worse.
+
+Within C2, 13C alone → combined: 150 better, 30 the same, 79 worse (part C: 158, 28, 73).
+
+**Expectations.**
+- **C2-E1** (the tuning half chooses 13C + 2 × HSQC, B2 again): **as expected.** 1 × HSQC with
+  B2 has the same median (13); the rule's tie-break, more cases ranked first, picks 2 × (57
+  against 51).
+- **C2-E2** (on the held-out half, 13C alone and the combination rank at least as well as with
+  part C's table): **as expected.** 13C alone improves throughout (median 29 → 21). The
+  combination keeps its median (15) and gains in the tail (90th percentile 208 → 164) and at
+  the top (first 35 → 36, top 10 110 → 113).
+
+Two-sided exact sign tests on the paired counts (ties dropped), not stated beforehand and given
+only as a description: p = 9 × 10⁻²¹ (combined, C2 against part C), 1 × 10⁻²⁷ (13C alone, C2
+against part C), 3 × 10⁻⁶ (within C2, 13C alone → combined).
+
+**What this means for the page.** The page's configuration (the filled 13C table, w = 2, B2)
+ranks the held-out cases at least as well as part C's, and better in the tail. These cases
+were seen before, so this is a description; a new weight would still need new data
+(`docs/future_work.md`). The worst case is unchanged (4,890): when 13C fails badly the HSQC
+fails with it.
+
+**Limits:** part C's (BMRB is mostly metabolites in D2O; only formulas with snapshots; 13C
+peaks without DEPT types), and part C's secondary set was not repeated.
+
+Source: `CarbonFitReference.DISABLED_HsqcRankingShippedTable`
+(`tests/filter/carbon_fit_reference_test.cpp`); to rerun, dispatch the workflow with
+`report=part-c2` (or add the `run-p4-shipped-table` label to a PR), or locally with the release
+unpacked:
+
+    ARISE_SNAPSHOT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
+      --gtest_also_run_disabled_tests --gtest_filter='*HsqcRankingShippedTable*'
