@@ -1,0 +1,36 @@
+# P5 part C, P5 part C, nmrshiftdb2: the true structure's worst-case rank per case and ordering, then C-H2's mid-ranks (docs/methods/p5_hmbc.md).
+case	half	formula	candidates	cross peaks	with both partners	truth has an HMBC score	carbon-fit tier alone	13C + 2 x HSQC, B2	HMBC alone, lambda 0 (ties by the base)	HMBC alone, lambda 0.5 (ties by the base)	HMBC alone, lambda 1 (ties by the base)	13C + 2 x HSQC + 0.5 x HMBC, lambda 0	13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5	13C + 2 x HSQC + 0.5 x HMBC, lambda 1	13C + 2 x HSQC + 1 x HMBC, lambda 0	13C + 2 x HSQC + 1 x HMBC, lambda 0.5	13C + 2 x HSQC + 1 x HMBC, lambda 1	13C + 2 x HSQC + 2 x HMBC, lambda 0	13C + 2 x HSQC + 2 x HMBC, lambda 0.5	13C + 2 x HSQC + 2 x HMBC, lambda 1	mid-rank: carbon-fit tier alone	mid-rank: HMBC alone, lambda 0	mid-rank: HMBC alone, lambda 0.5	mid-rank: HMBC alone, lambda 1
+nmrshiftdb2 10009242	held-out	C10H12O2	3833	18	12	yes	2944	2	2	9	9	2	2	2	2	2	2	2	2	2	1472.5	56	18.5	25
+nmrshiftdb2 20026769	tuning	C10H12O2	3833	19	13	yes	3157	1	1	5	5	1	1	1	1	1	1	1	1	1	1579	28	13	30
+nmrshiftdb2 20236671	tuning	C10H12O4	3590	4	4	yes	3588	1	1	1	1	1	1	1	1	1	1	1	1	1	1794.5	380	154	154
+nmrshiftdb2 60000005	tuning	C10H14O	3706	7	7	yes	3255	1	1	1	1	1	1	1	1	1	1	1	1	1	1628	414.5	70.5	70.5
+nmrshiftdb2 40131608	held-out	C10H16	2934	29	21	yes	2530	1	122	48	27	1	1	1	1	1	1	1	1	1	1265.5	254	76	58
+nmrshiftdb2 20253146	held-out	C10H16O	5436	12	5	yes	5027	47	31	19	19	31	19	19	31	19	19	31	19	19	2514	915	505	505
+nmrshiftdb2 40265319	tuning	C10H16O	5436	29	13	yes	4703	50	431	186	60	37	17	9	49	15	10	81	21	13	2352	808	306.5	181.5
+nmrshiftdb2 40265323	tuning	C10H16O	5436	30	15	yes	5027	34	34	20	9	3	2	2	1	1	1	3	1	1	2514	140.5	47	39
+nmrshiftdb2 60000061	tuning	C10H16O	5436	26	13	yes	4703	1	308	168	91	1	1	1	1	1	1	5	3	3	2352	623.5	254	204
+nmrshiftdb2 60001972	held-out	C10H18O	5370	11	11	yes	4465	3	60	25	7	2	2	2	2	2	2	2	2	2	2233	240	62.5	46.5
+nmrshiftdb2 60000003	tuning	C11H14N2O	10830	30	22	yes	6784	1	3	1	1	1	1	1	1	1	1	1	1	1	3392.5	13	1.5	1
+nmrshiftdb2 60004029	tuning	C11H22O6	309	28	15	yes	280	10	4	6	7	5	5	4	2	2	3	2	2	1	140.5	10.5	11.5	20.5
+nmrshiftdb2 60004072	held-out	C11H22O6	309	13	8	yes	271	13	12	67	153	11	17	25	11	19	35	8	28	56	136	22.5	86	182.5
+nmrshiftdb2 40265335	tuning	C12H22O11	220	33	33	yes	217	72	30	22	28	50	51	51	33	33	35	25	23	25	109	29	24.5	27.5
+nmrshiftdb2 20213347	tuning	C14H16	1805	26	16	yes	1021	4	2	2	1	2	1	1	1	1	1	1	1	1	511	9.5	2.5	1.5
+nmrshiftdb2 20253147	tuning	C15H22O5	2330	34	27	yes	1578	1	41	18	7	3	2	2	4	4	4	4	4	4	789.5	55.5	20	11.5
+nmrshiftdb2 40265336	held-out	C15H26O	3225	53	47	yes	2840	5	570	368	234	9	8	7	19	13	8	55	29	18	1420.5	677.5	415	290
+nmrshiftdb2 10016311	tuning	C17H19NO3	13810	20	19	yes	5852	1	50	13	5	1	1	1	1	1	1	1	1	1	2926.5	102	24	13
+nmrshiftdb2 20062583	tuning	C17H21NO3	13973	27	18	yes	6781	2	274	37	11	3	3	1	5	3	3	11	3	3	3391	437	63	18
+nmrshiftdb2 10016310	held-out	C17H21NO4	6783	20	19	yes	6078	2	18	7	3	2	1	1	2	1	1	2	1	1	3039.5	46	10.5	9
+nmrshiftdb2 40248433	tuning	C19H15NO3	1937	37	37	yes	698	1	3	2	1	1	1	1	1	1	1	2	1	1	349.5	3.5	2	1
+nmrshiftdb2 60004827	tuning	C20H24N2O2	14298	46	29	yes	3399	385	13	13	17	156	161	167	78	81	81	43	34	35	1700	13	14	17.5
+nmrshiftdb2 20191826	held-out	C20H30O2	2832	40	40	yes	2057	4	2	1	1	2	2	1	2	1	1	1	1	1	1029	3	1	1
+nmrshiftdb2 40265338	held-out	C21H30O2	1929	46	40	yes	1419	1	1	1	1	1	1	1	1	1	1	1	1	1	710	1	1	1
+nmrshiftdb2 40091256	held-out	C5H6O2	349	5	5	yes	307	1	39	31	18	1	1	1	3	2	2	5	4	3	154	101.5	73.5	62.5
+nmrshiftdb2 20212431	tuning	C6H13NO5	340	11	11	yes	312	28	40	21	9	19	16	11	18	10	5	20	9	6	156.5	60.5	24.5	15
+nmrshiftdb2 20213218	held-out	C6H13NO5	340	16	4	yes	285	4	40	102	102	9	11	15	11	18	32	19	37	57	143	103.5	131.5	153
+nmrshiftdb2 20036579	tuning	C6H8O2	1040	13	7	yes	895	6	3	1	1	5	3	3	3	3	1	3	1	1	448	100.5	23	23
+nmrshiftdb2 60002034	held-out	C6H8O2	1040	9	9	yes	895	1	1	12	12	1	1	1	1	1	1	1	1	1	448	62.5	28	39.5
+nmrshiftdb2 40265337	tuning	C7H10O5	980	23	13	yes	867	1	13	3	1	1	1	1	1	1	1	1	1	1	434	36	4	2
+nmrshiftdb2 20191230	held-out	C7H8N4O2	1171	6	6	yes	1041	170	13	1	1	114	90	65	68	30	19	26	7	6	521	38.5	1.5	1.5
+nmrshiftdb2 10016316	held-out	C8H10N4O2	1940	7	5	yes	1527	76	14	2	2	37	30	21	23	15	7	14	4	2	764	64	9.5	9.5
+nmrshiftdb2 60000001	tuning	C8H15N	3439	2	0	no	2721	407	407	407	407	407	407	407	407	407	407	407	407	407	1361	1361	1361	1361
+nmrshiftdb2 60001976	held-out	C9H15NO	6994	38	22	yes	6972	152	818	397	187	118	83	61	151	72	56	241	103	75	3486.5	1238	541	354

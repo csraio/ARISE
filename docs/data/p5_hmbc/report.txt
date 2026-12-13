@@ -1,0 +1,63 @@
+# Commit c34d9b864452956cfc60b5bbbf1332324f179666, run 49168161269, ref refs/pull/78/merge, dry formulas 0.
+Running main() from /home/runner/work/ARISE/ARISE/build/release/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = *HmbcRankingPartC
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CarbonFitReference
+[ RUN      ] CarbonFitReference.DISABLED_HmbcRankingPartC
+[ P5 part C, BMRB ] 694 records; ranked 143 (73 tuning, 70 held out); not ranked: 514 no HMBC list, 1 no 13C or HSQC (or 1H) data, 0 partly assigned, 0 structure not read, 34 formula without a snapshot, 0 a list outside the reader windows, 2 true structure not among the cleaned candidates; 0 ranked with several true candidates
+[ P5 part C, BMRB ] tuning half (odd):
+  carbon-fit tier alone: 73 records: median 1057, 90th percentile 4703, worst 9371; first 0, top 10 0
+  13C + 2 x HSQC, B2: 73 records: median 19, 90th percentile 179, worst 1053; first 15, top 10 30
+  HMBC alone, lambda 0 (ties by the base): 73 records: median 22, 90th percentile 473, worst 1808; first 17, top 10 32
+  HMBC alone, lambda 0.5 (ties by the base): 73 records: median 35, 90th percentile 476, worst 1808; first 14, top 10 26
+  HMBC alone, lambda 1 (ties by the base): 73 records: median 35, 90th percentile 460, worst 1394; first 14, top 10 26
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 0: 73 records: median 21, 90th percentile 178, worst 840; first 17, top 10 32
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5: 73 records: median 16, 90th percentile 148, worst 746; first 16, top 10 31
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 1: 73 records: median 23, 90th percentile 147, worst 732; first 14, top 10 32
+  13C + 2 x HSQC + 1 x HMBC, lambda 0: 73 records: median 21, 90th percentile 248, worst 924; first 17, top 10 32
+  13C + 2 x HSQC + 1 x HMBC, lambda 0.5: 73 records: median 25, 90th percentile 221, worst 783; first 16, top 10 30
+  13C + 2 x HSQC + 1 x HMBC, lambda 1: 73 records: median 26, 90th percentile 227, worst 971; first 15, top 10 28
+  13C + 2 x HSQC + 2 x HMBC, lambda 0: 73 records: median 22, 90th percentile 460, worst 1780; first 17, top 10 32
+  13C + 2 x HSQC + 2 x HMBC, lambda 0.5: 73 records: median 26, 90th percentile 313, worst 1396; first 15, top 10 28
+  13C + 2 x HSQC + 2 x HMBC, lambda 1: 73 records: median 33, 90th percentile 323, worst 1232; first 14, top 10 28
+[ P5 part C, BMRB ] chosen on the tuning half: 13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5
+[ P5 part C, BMRB ] held-out half (even):
+  carbon-fit tier alone: 70 records: median 1075, 90th percentile 4257, worst 7872; first 0, top 10 0
+  13C + 2 x HSQC, B2: 70 records: median 20, 90th percentile 203, worst 498; first 13, top 10 29
+  HMBC alone, lambda 0.5 (ties by the base): 70 records: median 20, 90th percentile 856, worst 3568; first 13, top 10 28
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5: 70 records: median 11, 90th percentile 224, worst 913; first 14, top 10 34
+  C-H1, 13C + 2 x HSQC, B2 -> 13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5: 35 better, 23 same, 12 worse (sign test p = 0.0011)
+  C-H2 (mid-ranks), carbon-fit tier alone -> HMBC alone, lambda 0.5: 50 better, 11 same, 9 worse (sign test p = 5.3e-08)
+  held-out cases whose true structure has no HMBC score: 11; with no cross peak that has both partners: 11
+[ P5 part C, nmrshiftdb2 ] 42 records; ranked 34 (19 tuning, 15 held out); not ranked: 0 no HMBC list, 2 no 13C or HSQC (or 1H) data, 3 partly assigned, 0 structure not read, 2 formula without a snapshot, 0 a list outside the reader windows, 1 true structure not among the cleaned candidates; 0 ranked with several true candidates
+[ P5 part C, nmrshiftdb2 ] tuning half (odd):
+  carbon-fit tier alone: 19 records: median 3157, 90th percentile 6781, worst 6784; first 0, top 10 0
+  13C + 2 x HSQC, B2: 19 records: median 2, 90th percentile 385, worst 407; first 9, top 10 13
+  HMBC alone, lambda 0 (ties by the base): 19 records: median 13, 90th percentile 407, worst 431; first 3, top 10 8
+  HMBC alone, lambda 0.5 (ties by the base): 19 records: median 13, 90th percentile 186, worst 407; first 4, top 10 9
+  HMBC alone, lambda 1 (ties by the base): 19 records: median 7, 90th percentile 91, worst 407; first 7, top 10 13
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 0: 19 records: median 3, 90th percentile 156, worst 407; first 8, top 10 14
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 0.5: 19 records: median 2, 90th percentile 161, worst 407; first 9, top 10 14
+  13C + 2 x HSQC + 0.5 x HMBC, lambda 1: 19 records: median 1, 90th percentile 167, worst 407; first 10, top 10 15
+  13C + 2 x HSQC + 1 x HMBC, lambda 0: 19 records: median 1, 90th percentile 78, worst 407; first 10, top 10 14
+  13C + 2 x HSQC + 1 x HMBC, lambda 0.5: 19 records: median 1, 90th percentile 81, worst 407; first 10, top 10 15
+  13C + 2 x HSQC + 1 x HMBC, lambda 1: 19 records: median 1, 90th percentile 81, worst 407; first 11, top 10 16
+  13C + 2 x HSQC + 2 x HMBC, lambda 0: 19 records: median 3, 90th percentile 81, worst 407; first 7, top 10 13
+  13C + 2 x HSQC + 2 x HMBC, lambda 0.5: 19 records: median 1, 90th percentile 34, worst 407; first 10, top 10 15
+  13C + 2 x HSQC + 2 x HMBC, lambda 1: 19 records: median 1, 90th percentile 35, worst 407; first 11, top 10 15
+[ P5 part C, nmrshiftdb2 ] chosen on the tuning half: 13C + 2 x HSQC + 1 x HMBC, lambda 1
+[ P5 part C, nmrshiftdb2 ] held-out half (even):
+  carbon-fit tier alone: 15 records: median 2057, 90th percentile 6078, worst 6972; first 0, top 10 0
+  13C + 2 x HSQC, B2: 15 records: median 4, 90th percentile 152, worst 170; first 4, top 10 10
+  HMBC alone, lambda 1 (ties by the base): 15 records: median 12, 90th percentile 187, worst 234; first 3, top 10 7
+  13C + 2 x HSQC + 1 x HMBC, lambda 1: 15 records: median 2, 90th percentile 35, worst 56; first 5, top 10 10
+  C-H1, 13C + 2 x HSQC, B2 -> 13C + 2 x HSQC + 1 x HMBC, lambda 1: 7 better, 4 same, 4 worse (sign test p = 0.55)
+  C-H2 (mid-ranks), carbon-fit tier alone -> HMBC alone, lambda 1: 13 better, 0 same, 2 worse (sign test p = 0.0074)
+  held-out cases whose true structure has no HMBC score: 0; with no cross peak that has both partners: 0
+[       OK ] CarbonFitReference.DISABLED_HmbcRankingPartC (103932 ms)
+[----------] 1 test from CarbonFitReference (103932 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (103932 ms total)
+[  PASSED  ] 1 test.

@@ -1,0 +1,94 @@
+name: P5 HMBC ranking (by hand)
+
+# P5 part C: ranks BMRB's and nmrshiftdb2's HMBC cases among their formula's PubChem candidates
+# by 13C + 2 x HSQC, by HMBC alone, and by both (method in docs/methods/p5_hmbc.md). Started by
+# hand only: "Run workflow" on GitHub (`gh workflow run p5-hmbc-ranking.yml`), or a label on a
+# pull request (`run-p5-counts` for the counts-only run, `run-p5-ranking` for the real one), so
+# it never runs on an ordinary pull request push or blocks CI. Its report is uploaded as an
+# artifact and reaches main only through a normal pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_formulas:
+        description: "Counts only, over the first N formulas of each set (0 = the real run)"
+        required: false
+        default: "0"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p5-hmbc-ranking
+  cancel-in-progress: false
+
+jobs:
+  ranking:
+    name: rank HMBC cases with 13C, HSQC and HMBC
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'run-p5-counts' ||
+      github.event.label.name == 'run-p5-ranking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the PubChem snapshot release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download pubchem-snapshots-2026-12-10 --repo "$GITHUB_REPOSITORY" --dir snap
+          ls snap | wc -l
+
+      - name: Check and unpack the snapshots
+        working-directory: snap
+        run: |
+          set -eu
+          sha256sum -c --quiet SHA256SUMS
+          mkdir gz csv
+          for tar in pubchem-snapshots-*.tar; do
+            tar -xf "$tar" -C gz
+          done
+          for gz in gz/*.csv.gz; do
+            name="$(basename "$gz" .gz)"
+            gunzip -c "$gz" > "csv/$name"
+          done
+          awk -F '\t' '!/^#/ { print $5 "  csv/" $1 ".csv" }' pubchem-snapshots-manifest.tsv \
+            > csv.sha256
+          sha256sum -c --quiet csv.sha256
+          echo "$(wc -l < csv.sha256) answers checked against the manifest"
+
+      - name: Build the tests (release)
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target arise_filter_tests
+
+      - name: Rank
+        env:
+          ARISE_SNAPSHOT_DIR: snap
+          ARISE_P5_OUT_DIR: report
+          # The counts-only label ranks every formula (more than either set has) but prints
+          # counts only.
+          ARISE_P5_DRY_FORMULAS: ${{ inputs.dry_formulas || (github.event.label.name == 'run-p5-counts' && '100000') || '0' }}
+        run: |
+          set -eu
+          mkdir report
+          {
+            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF, dry formulas $ARISE_P5_DRY_FORMULAS."
+            build/release/tests/filter/arise_filter_tests --gtest_also_run_disabled_tests \
+              --gtest_filter='*HmbcRankingPartC'
+          } > report/report.txt 2>&1 || status=$?
+          cat report/report.txt
+          exit "${status:-0}"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p5-hmbc-ranking
+          path: report/
+          if-no-files-found: error
+          retention-days: 30
