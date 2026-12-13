@@ -152,6 +152,8 @@ wasm, run 48241402457). The 100 ms goal is revisited once the web client exists.
   End to end, formula to pruned list should take about 2–5 s, mostly PubChem.
 - The commit gate tests exactly the staged snapshot (exported to `.git/arise-gate/`),
   so unstaged edits and untracked files can neither break nor rescue a commit.
+  A commit that stages only Markdown under `docs/` skips the build and tests, unless a
+  build file (CMakeLists.txt, `*.cmake`, `*.in`, CMakePresets.json) names one of those files.
   The gate itself is tested by `scripts/verify_commit_gate.sh` (also in CI).
 - Mutation testing (Mull) is planned for CI once more modules exist.
 

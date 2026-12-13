@@ -1,5 +1,6 @@
 #!/bin/sh
 # ARISE pre-commit gate: format check on staged C++ files, then build + run all tests.
+# Commits that stage only Markdown under docs/ that the build does not read skip both.
 # Enable once per clone:  git config core.hooksPath .githooks
 #
 # The gate checks exactly what is being committed. Staged files (the index) are
@@ -28,6 +29,42 @@ trap 'exit 130' INT TERM
 # masked by `|| true`.
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 staged_cpp=$(echo "$staged" | grep -E '\.(cpp|hpp|h|cc)$' || true)
+
+# Documentation-only commits skip the build: when at least one path is staged and every
+# staged path (added, changed, deleted or renamed, both names) is a Markdown file under
+# docs/ that no build file names, nothing the build or the tests read has changed. A docs
+# file the build does read (docs/chem_group_definitions.md is compiled into the tests) is
+# named in a CMakeLists.txt, *.cmake, *.in or CMakePresets.json, so it still runs the gate.
+every_path=$(git diff --cached --name-only --no-renames)
+docs_only=no
+if [ -n "$every_path" ]; then
+    docs_only=yes
+    while IFS= read -r path; do
+        case "$path" in
+            docs/*.md) ;;
+            *) docs_only=no ;;
+        esac
+        if [ "$docs_only" = yes ]; then
+            # git grep: 0 = named by a build file, 1 = not named, anything else = an error.
+            if git grep --cached -q -F -e "$path" -- '*CMakeLists.txt' '*.cmake' '*.in' \
+                'CMakePresets.json'; then
+                docs_only=no
+            else
+                status=$?
+                if [ "$status" -ne 1 ]; then
+                    echo "pre-commit: git grep failed with status $status" >&2
+                    exit "$status"
+                fi
+            fi
+        fi
+    done <<EOF
+$every_path
+EOF
+fi
+if [ "$docs_only" = yes ]; then
+    echo "pre-commit: only documentation the build does not read is staged; skipping the build and tests."
+    exit 0
+fi
 
 # 0. Snapshot the index. --checksum without -t leaves unchanged files (and their
 #    timestamps) alone; build/ is excluded so the cached build survives --delete.
