@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <ostream>
@@ -991,6 +992,84 @@ TEST(SharedPerception, AnEmptyMoleculeHasNothingToShare) {
     const arise::chem::Perception perception{empty};
     EXPECT_TRUE(arise::chem::nmr_equivalence(empty, perception).most.empty());
     EXPECT_EQ(arise::chem::sphere_codes(empty, perception, 4).atoms(), 0U);
+}
+
+// ---- Bond distances ------------------------------------------------------------
+// Expected path lengths for real molecules come from RDKit (reference_test.cpp,
+// BondDistancesMatchRdkit); these tests check what holds for any graph, read from the
+// molecule's own bonds.
+
+std::vector<int> distances_ok(const Molecule& molecule, std::size_t from) {
+    auto result = arise::chem::bond_distances(molecule, from);
+    EXPECT_TRUE(result.ok()) << (result.ok() ? "" : result.error().message);
+    return result.ok() ? std::move(result).value() : std::vector<int>{};
+}
+
+TEST(BondDistances, AnAtomIsZeroBondsFromItselfAndOneFromEachNeighbour) {
+    const auto molecule = parse_ok(compound_smiles("Linalool"));
+    for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+        const auto distances = distances_ok(molecule, atom);
+        ASSERT_EQ(distances.size(), molecule.atoms().size());
+        EXPECT_EQ(distances[atom], 0);
+        for (const auto bond : molecule.bonds_of(atom)) {
+            EXPECT_EQ(distances[molecule.neighbor(bond, atom)], 1) << "atom " << atom;
+        }
+    }
+}
+
+// Every atom's bond distances, row by row.
+std::vector<std::vector<int>> distance_rows(const Molecule& molecule) {
+    std::vector<std::vector<int>> rows;
+    rows.reserve(molecule.atoms().size());
+    for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+        rows.push_back(distances_ok(molecule, atom));
+    }
+    return rows;
+}
+
+void expect_symmetric_and_one_apart_across_bonds(std::string_view name) {
+    const auto molecule = parse_ok(compound_smiles(name));
+    const auto rows = distance_rows(molecule);
+    for (std::size_t a = 0; a < rows.size(); ++a) {
+        for (std::size_t b = 0; b < rows.size(); ++b) {
+            EXPECT_EQ(rows[a][b], rows[b][a]) << name << " atoms " << a << ", " << b;
+        }
+        for (const auto& bond : molecule.bonds()) {
+            EXPECT_LE(std::abs(rows[a][bond.first] - rows[a][bond.second]), 1) << name;
+        }
+    }
+}
+
+TEST(BondDistances, AreSymmetricAndChangeByAtMostOneAcrossABond) {
+    for (const auto* name : {"Naphthalene", "Indole", "DL-valine", "Toluene"}) {
+        expect_symmetric_and_one_apart_across_bonds(name);
+    }
+}
+
+// parse_smiles reads one connected molecule (it rejects '.'), so every atom is reached.
+TEST(BondDistances, ReachEveryAtomOfAMolecule) {
+    for (const auto* name : {"Linalool", "Fluoranthene", "Pyridine N-Oxide"}) {
+        const auto molecule = parse_ok(compound_smiles(name));
+        for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+            const auto distances = distances_ok(molecule, atom);
+            EXPECT_TRUE(
+                std::all_of(distances.begin(), distances.end(), [](int d) { return d >= 0; }))
+                << name << " atom " << atom;
+        }
+    }
+}
+
+TEST(BondDistances, ASingleAtomIsZeroFromItself) {
+    const auto molecule = parse_ok(compound_smiles("Methane"));
+    EXPECT_EQ(distances_ok(molecule, 0), std::vector<int>{0});
+}
+
+TEST(BondDistances, RejectsAnAtomOutsideTheMolecule) {
+    const auto methane = parse_ok(compound_smiles("Methane"));
+    const auto result = arise::chem::bond_distances(methane, 1);
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.error().code, arise::core::ErrorCode::InvalidArgument);
+    EXPECT_FALSE(arise::chem::bond_distances(Molecule{}, 0).ok());
 }
 
 }  // namespace

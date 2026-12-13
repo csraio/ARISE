@@ -18,6 +18,12 @@ Writes tests/data/reference/:
                                the 27 classes of docs/chem_group_definitions.md.
   pubchem_<formula>.csv        The raw PubChem responses the oracle was built from.
 
+With --hmbc it writes only tests/data/reference/nmrshiftdb2_hmbc.tsv (P5 part A,
+docs/methods/p5_hmbc.md): the assigned cross peaks of every 1H-13C HMBC list
+(NMREDATA_2D_1H_NJ_13C blocks marked CorType=HMBC) of the in-scope records, and changes no
+other file:
+    ~/.local/share/arise-reference/bin/python -I scripts/build_reference_sets.py --hmbc
+
 No functional-group definition in this script is written by ARISE's authors: the groups
 come from RDKit's fragment library and ChEBI's ontology.
 
@@ -1711,14 +1717,144 @@ def chebi_release(obo_path):
     return "unknown"
 
 
+# ---- HMBC (P5 part A) ------------------------------------------------------------------
+
+HMBC_DROPPED = collections.Counter()
+
+
+def hmbc_blocks(mol):
+    """The text of every 1H-13C HMBC block of the record (the first and the numbered ones)."""
+    return [mol.GetProp(name) for name in mol.GetPropNames()
+            if re.fullmatch(r"NMREDATA_2D_1H_NJ_13C(#\d+)?", name)
+            and "CorType=HMBC" in mol.GetProp(name)]
+
+
+def hmbc_pairs(block):
+    """(1H label, 13C label) of every cross peak line ("s0/s4") of one block."""
+    pairs = []
+    for raw in block.splitlines():
+        line = raw.strip().rstrip("\\").strip()
+        if "/" in line and "=" not in line:
+            first, second = (part.strip() for part in line.split("/", 1))
+            pairs.append((first, second))
+    return pairs
+
+
+def hmbc_record(mol):
+    """(Kekule SMILES, cross peak rows (h shift, c shift, h-side atoms, c atoms)) of a record,
+    atoms as SMILES positions; None (counted in HMBC_DROPPED) if the record is unusable. The
+    record checks are the 1H extract's (proton_record)."""
+    listed = mol.GetProp("NMREDATA_INCHI") if mol.HasProp("NMREDATA_INCHI") else ""
+    if not same_structure(mol, listed):
+        HMBC_DROPPED["record: InChI disagrees with the molfile"] += 1
+        return None
+    heavy = sum(1 for a in mol.GetAtoms() if a.GetAtomicNum() > 1)
+    if (not in_scope(mol) or "C" not in {a.GetSymbol() for a in mol.GetAtoms()}
+            or heavy > MAX_HEAVY_ATOMS):
+        HMBC_DROPPED["record: out of scope"] += 1
+        return None
+    if not mol.HasProp("NMREDATA_ASSIGNMENT"):
+        HMBC_DROPPED["record: no assignment block"] += 1
+        return None
+    assignment = parse_assignment(mol.GetProp("NMREDATA_ASSIGNMENT"))
+    if assignment is None:
+        HMBC_DROPPED["record: unreadable assignment block"] += 1
+        return None
+    smiles, atoms = kekule_smiles_with_order(mol)
+    position = {atom.GetIntProp("molfile_number"): n for n, atom in enumerate(atoms)}
+
+    def heavy_atoms(label, element):
+        """SMILES positions of the label's atoms (an H's bonded atom), or None."""
+        numbers = assignment.get(label, (None, []))[1]
+        if not numbers or any(n < 1 or n > mol.GetNumAtoms() for n in numbers):
+            return None
+        found = set()
+        for number in numbers:
+            atom = mol.GetAtomWithIdx(number - 1)
+            if atom.GetSymbol() != element:
+                return None
+            if element == "H":
+                if atom.GetDegree() != 1:
+                    return None
+                atom = atom.GetNeighbors()[0]
+            found.add(position[atom.GetIdx() + 1])
+        return found
+
+    rows = []
+    for block in hmbc_blocks(mol):
+        for h_label, c_label in hmbc_pairs(block):
+            h_atoms, c_atoms = heavy_atoms(h_label, "H"), heavy_atoms(c_label, "C")
+            if h_atoms is None or c_atoms is None:
+                HMBC_DROPPED["cross peak: a label without its H or C atoms"] += 1
+                continue
+            rows.append((assignment[h_label][0], assignment[c_label][0], h_atoms, c_atoms))
+    if not rows:
+        HMBC_DROPPED["record: no usable cross peak"] += 1
+        return None
+    return smiles, sorted(rows, key=lambda r: (r[0], r[1], sorted(r[2]), sorted(r[3])))
+
+
+def build_nmrshiftdb_hmbc(sd_path):
+    """Lines (id, Kekule SMILES, peak, 1H shift, 13C shift, h-side atoms, c atoms) of every
+    usable HMBC cross peak, by id then peak; and the number of records with an HMBC block."""
+    lines, with_hmbc = [], 0
+    supplier = Chem.ForwardSDMolSupplier(str(sd_path), removeHs=False, sanitize=True)
+    for mol in supplier:
+        if mol is None or not mol.HasProp("NMREDATA_ID") or not hmbc_blocks(mol):
+            continue
+        match = re.search(r"DB_ID=(\d+)", mol.GetProp("NMREDATA_ID"))
+        if not match:
+            continue
+        with_hmbc += 1
+        try:
+            record = hmbc_record(mol)
+        except Exception:  # an RDKit failure on one record must not stop the build
+            HMBC_DROPPED["record: RDKit failure"] += 1
+            record = None
+        if record is None:
+            continue
+        smiles, rows = record
+        for n, (h, c, h_atoms, c_atoms) in enumerate(rows):
+            lines.append((int(match.group(1)), n + 1, "\t".join([
+                match.group(1), smiles, str(n + 1), f"{h:g}", f"{c:g}",
+                ",".join(str(a) for a in sorted(h_atoms)),
+                ",".join(str(a) for a in sorted(c_atoms))])))
+    lines.sort()
+    return [line for _, _, line in lines], with_hmbc
+
+
+def hmbc_main(sd_path):
+    rows, with_hmbc = build_nmrshiftdb_hmbc(sd_path)
+    records = len({row.split("\t", 1)[0] for row in rows})
+    (OUT / "nmrshiftdb2_hmbc.tsv").write_text(header(
+        ["# Contains information from nmrshiftdb2 (www.nmrshiftdb.org), which is made",
+         "# available here under the nmrshiftdb2 Database License (NMRSHIFTDB2_LICENSE.txt,",
+         f"# {LICENSE_URL}).",
+         f"# {with_hmbc} records have a 1H-13C HMBC block; {records} give {len(rows)} usable cross",
+         "# peaks. Left out, by reason:",
+         *(f"#   {n} {reason}" for reason, n in sorted(HMBC_DROPPED.items())),
+         "# Columns: nmrshiftdb2 id, Kekule SMILES, peak (1-based), 1H shift, 13C shift, SMILES",
+         "# atoms of the 1H label (an H's bonded atom), SMILES atoms of the 13C label."] + rows,
+        [f"{NMRSHIFTDB_URL} sha256={sha256(sd_path)}"]))
+    print(f"nmrshiftdb2 HMBC: {records} records, {len(rows)} cross peaks; "
+          f"dropped {dict(HMBC_DROPPED)}", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--nmrshiftdb", type=Path,
                         default=Path.home() / ".cache" / "arise" / "nmrshiftdb2.nmredata.sd")
     parser.add_argument("--chebi", type=Path, default=Path.home() / ".cache" / "arise" / "chebi",
                         help="directory caching the ChEBI SDF and ontology downloads")
+    parser.add_argument("--hmbc", action="store_true",
+                        help="write only nmrshiftdb2_hmbc.tsv (P5 part A)")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.hmbc:
+        if not args.nmrshiftdb.exists():
+            sys.exit(f"{args.nmrshiftdb} is missing: run the full build once first")
+        hmbc_main(args.nmrshiftdb)
+        return
 
     if not args.nmrshiftdb.exists():
         args.nmrshiftdb.parent.mkdir(parents=True, exist_ok=True)

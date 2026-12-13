@@ -34,6 +34,8 @@ arise_embed_chunks("${ARISE_REFERENCE_DIR}/nmrshiftdb2_13c_sample.tsv"
                    ARISE_NMRSHIFTDB_CHUNKS ARISE_NMRSHIFTDB_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/pubchem_rdkit_oracle.tsv"
                    ARISE_ORACLE_CHUNKS ARISE_ORACLE_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_REFERENCE_DIR}/path_rdkit_oracle.tsv"
+                   ARISE_PATH_ORACLE_CHUNKS ARISE_PATH_ORACLE_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/chebi_classes.tsv"
                    ARISE_CHEBI_CHUNKS ARISE_CHEBI_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/known_differences.tsv"
@@ -73,6 +75,10 @@ arise_embed_chunks("${ARISE_REFERENCE_DIR}/bmrb_cases.tsv"
                    ARISE_BMRB_CASES_CHUNKS ARISE_BMRB_CASES_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/bmrb_peaks.tsv"
                    ARISE_BMRB_PEAKS_CHUNKS ARISE_BMRB_PEAKS_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_REFERENCE_DIR}/bmrb_hmbc.tsv"
+                   ARISE_BMRB_HMBC_CHUNKS ARISE_BMRB_HMBC_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_REFERENCE_DIR}/nmrshiftdb2_hmbc.tsv"
+                   ARISE_NMRSHIFTDB_HMBC_CHUNKS ARISE_NMRSHIFTDB_HMBC_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/BMRB_NOTICE.md"
                    ARISE_BMRB_NOTICE_CHUNKS ARISE_BMRB_NOTICE_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/pubchem_cleaning_oracle.tsv"

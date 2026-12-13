@@ -1,6 +1,6 @@
 #pragma once
-// Reader for the BMRB reference cases (tests/data/reference/bmrb_cases.tsv and
-// bmrb_peaks.tsv, built by scripts/build_bmrb_reference.py; see BMRB_NOTICE.md). Shared by
+// Reader for the BMRB reference cases (tests/data/reference/bmrb_cases.tsv, bmrb_peaks.tsv
+// and bmrb_hmbc.tsv, built by scripts/build_bmrb_reference.py; see BMRB_NOTICE.md). Shared by
 // the tests that check ARISE against them. A malformed line fails the calling test.
 
 #include "arise/io/number.hpp"
@@ -21,7 +21,7 @@ namespace arise::test {
 // One peak of a BMRB peak list. Atoms are indices into the case's SMILES atoms: in the 1H
 // dimension the atom each assigned H is bonded to, in the 13C dimension the carbon.
 struct BmrbPeak {
-    std::string list;  // "1H", "13C", "DEPT135", "DEPT90" or "HSQC"
+    std::string list;  // "1H", "13C", "DEPT135", "DEPT90", "HSQC" or "HMBC"
     std::optional<double> h_shift;
     std::optional<double> c_shift;
     std::string phase;  // "positive", "negative" or "-"
@@ -146,7 +146,9 @@ inline std::vector<BmrbCase> read_cases() {
         index.emplace(found.id(), cases.size());
         cases.push_back(std::move(found));
     }
-    const std::string peak_text = join_chunks(kBmrbPeaksChunks);
+    // The HMBC peaks (list "HMBC") follow the other lists' peaks, in the same columns.
+    const std::string peak_text =
+        join_chunks(kBmrbPeaksChunks) + "\n" + join_chunks(kBmrbHmbcChunks);
     for (const auto line : data_lines(peak_text)) {
         const auto fields = split(line, '\t');
         const auto found = fields.size() == 10

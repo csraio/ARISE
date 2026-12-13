@@ -377,6 +377,54 @@ TEST(Reference, SymmetryClassesMatchRdkit) {
     expect_no_disagreements(problems, checked);
 }
 
+// chem::bond_distances gives RDKit's shortest-path bond counts (path_rdkit_oracle.tsv,
+// scripts/build_path_oracle.py) for every pair of heavy atoms of every oracle molecule.
+// Path lengths depend only on which atoms are bonded, so no molecule is excluded.
+std::string distance_problem(const arise::chem::Molecule& molecule, const std::vector<int>& rdkit) {
+    const auto count = molecule.atoms().size();
+    if (rdkit.size() != (count * (count - 1)) / 2) {
+        return "RDKit lists " + std::to_string(rdkit.size()) + " pairs for " +
+               std::to_string(count) + " atoms";
+    }
+    std::size_t pair = 0;
+    for (std::size_t a = 0; a < count; ++a) {
+        const auto ours = arise::chem::bond_distances(molecule, a);
+        if (!ours.ok()) {
+            return ours.error().message;
+        }
+        for (std::size_t b = a + 1; b < count; ++b, ++pair) {
+            if (ours.value()[b] != rdkit[pair]) {
+                return "atoms " + std::to_string(a) + " and " + std::to_string(b) + ": ARISE " +
+                       std::to_string(ours.value()[b]) + ", RDKit " + std::to_string(rdkit[pair]);
+            }
+        }
+    }
+    return {};
+}
+
+TEST(Reference, BondDistancesMatchRdkit) {
+    const std::string text = arise::test::join_chunks(arise::test::kPathOracleChunks);
+    std::vector<std::string> problems;
+    std::size_t checked = 0;
+    std::size_t pairs = 0;
+    for (const auto line : data_lines(text)) {
+        const auto fields = split(line, '\t');
+        ASSERT_EQ(fields.size(), 2U) << "malformed path oracle line: " << line;
+        const auto molecule = arise::chem::parse_smiles(fields[0]);
+        ASSERT_TRUE(molecule.ok()) << fields[0];
+        const auto rdkit = fields[1] == "-" ? std::vector<int>{} : integers(fields[1]);
+        ++checked;
+        pairs += rdkit.size();
+        const auto problem = distance_problem(molecule.value(), rdkit);
+        if (!problem.empty()) {
+            problems.push_back(std::string{fields[0]} + ": " + problem);
+        }
+    }
+    EXPECT_EQ(checked, oracle().size()) << "the path oracle covers the RDKit oracle";
+    EXPECT_GT(pairs, 100000U);
+    expect_no_disagreements(problems, checked);
+}
+
 // chem::sphere_codes at a radius as large as the molecule split atoms like RDKit's ranks
 // (or standard InChI's equivalence layer), with the same exclusions and comparison as
 // SymmetryClassesMatchRdkit: the codes add the smallest ring size, which equivalent atoms
