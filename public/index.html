@@ -51,7 +51,9 @@
           integral as a number of protons (optional; a CSV calls it <code>integral</code>); it is
           rounded to the nearest whole number. For HSQC, each line holds the 1H shift, then the
           13C shift, then optionally the intensity (a CSV has columns <code>h_ppm</code>,
-          <code>c_ppm</code> and <code>intensity</code>).
+          <code>c_ppm</code> and <code>intensity</code>). An HMBC is entered the same way, and is
+          used only with an HSQC: ARISE finds the atoms behind each HMBC cross peak through the
+          HSQC.
         </p>
         <div class="spectra">
           <div class="spectrum" data-spectrum="carbon" data-kind="carbon" data-title="13C"></div>
@@ -59,6 +61,7 @@
           <div class="spectrum" data-spectrum="dept90" data-kind="dept" data-title="DEPT-90"></div>
           <div class="spectrum" data-spectrum="proton" data-kind="proton" data-title="1H"></div>
           <div class="spectrum" data-spectrum="hsqc" data-kind="hsqc" data-title="HSQC"></div>
+          <div class="spectrum" data-spectrum="hmbc" data-kind="hmbc" data-title="HMBC"></div>
         </div>
         <button type="button" id="check-button">Read spectra</button>
         <p id="spectra-error" class="error" role="alert" hidden></p>
@@ -88,6 +91,18 @@
           <h3>HSQC cross peaks as ARISE reads them</h3>
           <div class="table-scroll">
             <table id="cross-peaks-table">
+              <thead>
+                <tr><th scope="col">#</th><th scope="col">1H (ppm)</th><th scope="col">13C (ppm)</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="hmbc-peaks" hidden>
+          <h3>HMBC cross peaks as ARISE reads them</h3>
+          <p id="hmbc-note" class="status" role="status"></p>
+          <div class="table-scroll">
+            <table id="hmbc-peaks-table">
               <thead>
                 <tr><th scope="col">#</th><th scope="col">1H (ppm)</th><th scope="col">13C (ppm)</th></tr>
               </thead>
@@ -139,6 +154,14 @@
             near-constant amount. This combination ranked real BMRB spectra better than 13C alone
             (docs/results.md, P4 part C).
           </p>
+          <p class="hint">
+            With an HMBC as well, each cross peak is checked against the candidate: its 1H end is
+            found through the candidate's HSQC pairing, its 13C end through the 13C pairing, and
+            the bonds between them are counted. Two or three bonds explain the cross peak; four
+            cost half as much as an unexplained one; a cross peak whose ends were not paired is
+            unknown and does not count. Half the HMBC score is added to the order above. This
+            ranked real BMRB spectra better than 13C and HSQC alone (docs/results.md, P5 part C).
+          </p>
           <div class="row">
             <label for="tier-filter">Show</label>
             <select id="tier-filter">
@@ -158,6 +181,7 @@
                   <th scope="col">Carbon environments</th>
                   <th scope="col">Predicted 13C fit</th>
                   <th scope="col">Predicted HSQC fit</th>
+                  <th scope="col">HMBC check</th>
                   <th scope="col">Reasons and notes</th>
                   <th scope="col">SMILES</th>
                 </tr>

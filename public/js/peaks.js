@@ -51,8 +51,8 @@ export function tableToCsv(rows, kind) {
 }
 
 /**
- * The CSV text of HSQC table rows [{proton, carbon, intensity}] (columns h_ppm, c_ppm and,
- * when every row has one, intensity). Empty rows are skipped; a row needs both shifts.
+ * The CSV text of HSQC (or HMBC) table rows [{proton, carbon, intensity}] (columns h_ppm, c_ppm
+ * and, when every row has one, intensity). Empty rows are skipped; a row needs both shifts.
  */
 export function hsqcTableToCsv(rows) {
   const filled = [];
@@ -78,11 +78,16 @@ export function hsqcTableToCsv(rows) {
   return "h_ppm,c_ppm\n" + filled.map((r) => `${r.cells[0]},${r.cells[1]}\n`).join("");
 }
 
+/** Whether spectra of `kind` hold cross peaks (a 1H and a 13C shift), as HSQC and HMBC do. */
+export function isCorrelation(kind) {
+  return kind === "hsqc" || kind === "hmbc";
+}
+
 /**
- * The engine's {format, text} for one spectrum entry, or null for a DEPT, 1H or HSQC spectrum
- * that was not recorded. `entry.mode` is "paste" (entry.text), "upload" (entry.fileText, the
- * file's text or null), "table" (entry.rows: [{shift, intensity}], or for "hsqc"
- * [{proton, carbon, intensity}]) or "none" (not for 13C).
+ * The engine's {format, text} for one spectrum entry, or null for a DEPT, 1H, HSQC or HMBC
+ * spectrum that was not recorded. `entry.mode` is "paste" (entry.text), "upload"
+ * (entry.fileText, the file's text or null), "table" (entry.rows: [{shift, intensity}], or for
+ * "hsqc" and "hmbc" [{proton, carbon, intensity}]) or "none" (not for 13C).
  */
 export function spectrumFrom(entry, kind) {
   switch (entry.mode) {
@@ -96,7 +101,7 @@ export function spectrumFrom(entry, kind) {
     case "table":
       return {
         format: "csv",
-        text: kind === "hsqc" ? hsqcTableToCsv(entry.rows ?? []) : tableToCsv(entry.rows ?? [], kind),
+        text: isCorrelation(kind) ? hsqcTableToCsv(entry.rows ?? []) : tableToCsv(entry.rows ?? [], kind),
       };
     case "none":
       if (kind === "carbon") throw new PeakEntryError("a 13C spectrum is required");

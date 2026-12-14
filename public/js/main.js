@@ -5,10 +5,12 @@
 import createAriseEngine from "../engine/arise_engine.js";
 import { EngineError, loadEngine } from "./engine.js";
 import { confirmedFrom, groupChoices } from "./groups.js";
-import { PeakEntryError, spectrumFrom } from "./peaks.js";
+import { PeakEntryError, isCorrelation, spectrumFrom } from "./peaks.js";
 import { PubChemError, countRows, fetchSearch } from "./pubchem.js";
 import { RecordError, makeRecord, readRecord, recordFileName, recordJson, sameRanking } from "./record.js";
 import {
+  hmbcRows,
+  hmbcText,
   hsqcPairingRows,
   hsqcText,
   pairingRows,
@@ -42,6 +44,7 @@ const state = {
   tableReady: null, // a promise that settles when both tables are loaded or have failed
   rankedPeaks: [], // the 13C peaks the shown ranking was scored against
   rankedCrossPeaks: [], // the HSQC cross peaks it was scored against (none without an HSQC)
+  rankedHmbc: [], // the HMBC cross peaks it was checked against (none without an HMBC)
   rankedWith: null, // {sha256} of the 13C table the shown ranking was scored with, or null
   rankedWithProtons: null, // {sha256} of the 1H table it was scored with, or null
 };
@@ -120,7 +123,7 @@ async function loadPubChemFile(event) {
 
 const spectra = {}; // name -> {root, kind, fileText}
 
-// The fields of a table row, with their labels: an HSQC row has two shifts.
+// The fields of a table row, with their labels: an HSQC or HMBC row has two shifts.
 const kRowFields = {
   plain: [
     ["shift", "Shift (ppm)"],
@@ -134,7 +137,7 @@ const kRowFields = {
 };
 
 function rowFields(kind) {
-  return kind === "hsqc" ? kRowFields.hsqc : kRowFields.plain;
+  return isCorrelation(kind) ? kRowFields.hsqc : kRowFields.plain;
 }
 
 function addTableRow(tbody, kind) {
@@ -168,8 +171,8 @@ function buildSpectrumPanels() {
       // The table's second column is the integral, as a number of protons.
       root.querySelectorAll(".entry-table th")[1].textContent = "Protons (integral)";
     }
-    if (kind === "hsqc") {
-      // An HSQC row has a 1H shift, a 13C shift and an optional intensity.
+    if (isCorrelation(kind)) {
+      // An HSQC or HMBC row has a 1H shift, a 13C shift and an optional intensity.
       const head = root.querySelector(".entry-table thead tr");
       head.replaceChildren(
         ...["1H (ppm)", "13C (ppm)", "Intensity"].map((title) => {
@@ -292,13 +295,14 @@ function showProtons(protons) {
   box.hidden = false;
 }
 
-function showCrossPeaks(crossPeaks) {
-  const box = $("cross-peaks");
+// Lists cross peaks in the box `boxId` (its table `${boxId}-table`), hidden when there are none.
+function showCrossPeaks(crossPeaks, boxId = "cross-peaks") {
+  const box = $(boxId);
   if (crossPeaks === null) {
     box.hidden = true;
     return;
   }
-  const tbody = $("cross-peaks-table").querySelector("tbody");
+  const tbody = $(`${boxId}-table`).querySelector("tbody");
   tbody.replaceChildren(
     ...crossPeaks.map((peak, i) => {
       const tr = document.createElement("tr");
@@ -321,11 +325,17 @@ function readSpectra() {
     showPeaks(state.engine.readSpectra(current));
     showProtons(state.engine.readProtons(current));
     showCrossPeaks(state.engine.readHsqc(current));
+    showCrossPeaks(state.engine.readHmbc(current), "hmbc-peaks");
+    setStatus(
+      "hmbc-note",
+      current.hmbc !== null && current.hsqc === null ? "Without an HSQC, the HMBC is not used in the ranking." : "",
+    );
     suggestGroups(current);
   } catch (error) {
     $("peaks").hidden = true;
     $("protons").hidden = true;
     $("cross-peaks").hidden = true;
+    $("hmbc-peaks").hidden = true;
     showError("spectra-error", error);
   }
 }
@@ -474,6 +484,8 @@ function candidateRow(candidate, rank) {
   scoreCell(cell(), predictionText(candidate), fit, candidate);
   const hsqcFit = (candidate.hsqc ?? null) === null ? null : (mark) => hsqcPairingTable(candidate, mark);
   scoreCell(cell(), hsqcText(candidate), hsqcFit, candidate);
+  const hmbcCheck = (candidate.hmbc ?? null) === null ? null : () => hmbcTable(candidate);
+  scoreCell(cell(), hmbcText(candidate), hmbcCheck, candidate);
   const notes = [...candidate.reasons, ...candidate.notes];
   const reasons = cell();
   if (notes.length > 0) {
@@ -575,6 +587,24 @@ function hsqcPairingTable(candidate, mark) {
   );
 }
 
+const kVerdictText = {
+  explained: "explained",
+  "four-bond": "four bonds (half cost)",
+  unexplained: "unexplained",
+  unknown: "unknown (ends not paired; not counted)",
+};
+
+// The candidate's verdict on each HMBC cross peak. The engine does not say which atoms a cross
+// peak was put on, so no row marks the drawing.
+function hmbcTable(candidate) {
+  return markedTable(
+    ["Observed 1H / 13C (ppm)", "Verdict", "Bonds"],
+    hmbcRows(candidate, state.rankedHmbc),
+    (row) => [`${row.observedProton} / ${row.observedCarbon}`, kVerdictText[row.verdict] ?? row.verdict, dash(row.bonds)],
+    () => {},
+  );
+}
+
 // `mark(atoms)` rings those carbons on the drawn structure; hovering over or focusing a row
 // marks the row's carbons.
 function pairingTable(candidate, mark) {
@@ -639,6 +669,8 @@ function rankCandidates() {
     });
     state.rankedPeaks = state.engine.readSpectra(current);
     state.rankedCrossPeaks = state.engine.readHsqc(current) ?? [];
+    // The engine uses an HMBC only with an HSQC (and reads it only then).
+    state.rankedHmbc = current.hsqc === null ? [] : (state.engine.readHmbc(current) ?? []);
     state.rankedWith = state.table === null ? null : { sha256: state.tableSha256 };
     const usedProtons = state.table !== null && state.protonTable !== null && current.hsqc !== null;
     state.rankedWithProtons = usedProtons ? { sha256: state.protonTableSha256 } : null;
@@ -784,13 +816,13 @@ async function loadShiftTables() {
     state.protonTableSha256 = proton.sha256;
     setStatus(
       "table-status",
-      "Shift tables ready: candidates are also scored by predicted 13C shifts, and by the HSQC when you enter one.",
+      "Shift tables ready: candidates are also scored by predicted 13C shifts, and by the HSQC (and an HMBC with it) when you enter one.",
     );
     if (state.ranking !== null) rankCandidates();
   } catch (error) {
     setStatus(
       "table-status",
-      `13C shift table ready. The 1H shift table did not load (${error.message}): an HSQC is not used.`,
+      `13C shift table ready. The 1H shift table did not load (${error.message}): an HSQC or HMBC is not used.`,
     );
   }
 }
