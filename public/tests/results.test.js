@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  hmbcRows,
+  hmbcText,
   hsqcPairingRows,
   hsqcText,
   pairingRows,
@@ -55,6 +57,20 @@ const ranking = {
           { atoms: [1, 2], carbon: 128.25, proton: 7.0, carbon_radius: 2, proton_radius: 1, second: true, peak: 0, cost: 2, overlap: true },
         ],
       },
+      hmbc: {
+        score: 3.5,
+        explained: 2,
+        four_bond: 1,
+        unexplained: 1,
+        unknown: 1,
+        peaks: [
+          { verdict: "explained", bonds: 2 },
+          { verdict: "four-bond", bonds: 4 },
+          { verdict: "unknown", bonds: null },
+          { verdict: "unexplained", bonds: 5 },
+          { verdict: "explained", bonds: 3 },
+        ],
+      },
       combined: 0.92,
     },
     {
@@ -68,6 +84,7 @@ const ranking = {
       environments_most: 0,
       prediction: null,
       hsqc: null,
+      hmbc: null,
       combined: null,
     },
   ],
@@ -82,14 +99,21 @@ test("removalCounts counts each reason", () => {
   assert.deepEqual(removalCounts({ ...ranking, removed: [] }), {});
 });
 
+test("rankingCsv leaves the HMBC score empty when no cross peak was counted", () => {
+  const hmbc = { score: null, explained: 0, four_bond: 0, unexplained: 0, unknown: 2, peaks: [] };
+  const one = { ...ranking, candidates: [{ ...ranking.candidates[0], hmbc }] };
+  assert.match(rankingCsv(one).split("\n")[1], /,-1\.5,,0,0,0,2,0\.92,/);
+});
+
 test("rankingCsv has one row per candidate in rank order, quoted where needed", () => {
   assert.equal(
     rankingCsv(ranking),
     "rank,cid,smiles,tier,assumed_overlaps,environments_fewest,environments_most,score," +
       "unexplained_peaks,overlapping_groups,hsqc_score,unexplained_cross_peaks," +
-      "hsqc_carbon_offset,combined_score,reasons,notes\n" +
-      "1,1,first-structure,active,1,3,4,0.42,1,0,0.25,1,-1.5,0.92,,assumes 1 overlapping peak\n" +
-      '2,2,second-structure,eliminated,0,0,0,,,,,,,,"lacks ""ketone""; second, reason",\n',
+      "hsqc_carbon_offset,hmbc_score,hmbc_explained,hmbc_four_bond,hmbc_unexplained,hmbc_unknown," +
+      "combined_score,reasons,notes\n" +
+      "1,1,first-structure,active,1,3,4,0.42,1,0,0.25,1,-1.5,3.5,2,1,1,1,0.92,,assumes 1 overlapping peak\n" +
+      '2,2,second-structure,eliminated,0,0,0,,,,,,,,,,,,,"lacks ""ketone""; second, reason",\n',
   );
 });
 
@@ -176,6 +200,38 @@ test("hsqcPairingRows pairs each cross peak with its predicted carbons, by cross
     },
   ]);
   assert.deepEqual(hsqcPairingRows(ranking.candidates[1], crossPeaks), []);
+});
+
+test("hmbcText counts the cross peaks by verdict, or says it was not scored", () => {
+  assert.equal(
+    hmbcText(ranking.candidates[0]),
+    "score 3.5 · 2 explained · 1 four-bond · 1 unexplained · 1 unknown",
+  );
+  assert.equal(hmbcText(ranking.candidates[1]), "not scored");
+  assert.equal(hmbcText({}), "not scored");
+  const fits = { hmbc: { score: 0, explained: 3, four_bond: 0, unexplained: 0, unknown: 0, peaks: [] } };
+  assert.equal(hmbcText(fits), "score 0 · 3 explained");
+  // No cross peak could be counted: the candidate is ranked by its other scores alone.
+  const none = { hmbc: { score: null, explained: 0, four_bond: 0, unexplained: 0, unknown: 2, peaks: [] } };
+  assert.equal(hmbcText(none), "no cross peak counted · 2 unknown");
+});
+
+test("hmbcRows gives each cross peak its verdict and bond count, in cross peak order", () => {
+  const crossPeaks = [
+    { proton: 2.1, carbon: 170.2, intensity: null },
+    { proton: 2.1, carbon: 60.5, intensity: null },
+    { proton: 4.1, carbon: 99.9, intensity: null },
+    { proton: 1.2, carbon: 170.2, intensity: null },
+    { proton: 4.1, carbon: 14.2, intensity: null },
+  ];
+  assert.deepEqual(hmbcRows(ranking.candidates[0], crossPeaks), [
+    { observedProton: 2.1, observedCarbon: 170.2, verdict: "explained", bonds: 2, atoms: [] },
+    { observedProton: 2.1, observedCarbon: 60.5, verdict: "four-bond", bonds: 4, atoms: [] },
+    { observedProton: 4.1, observedCarbon: 99.9, verdict: "unknown", bonds: null, atoms: [] },
+    { observedProton: 1.2, observedCarbon: 170.2, verdict: "unexplained", bonds: 5, atoms: [] },
+    { observedProton: 4.1, observedCarbon: 14.2, verdict: "explained", bonds: 3, atoms: [] },
+  ]);
+  assert.deepEqual(hmbcRows(ranking.candidates[1], crossPeaks), []);
 });
 
 test("pubchemLink points at the compound page", () => {

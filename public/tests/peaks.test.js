@@ -121,6 +121,23 @@ test("spectrumFrom: an HSQC may be not recorded, pasted, uploaded or typed into 
   });
 });
 
+test("spectrumFrom: an HMBC takes the HSQC's layout, and may be not recorded", () => {
+  assert.equal(spectrumFrom({ mode: "none" }, "hmbc"), null);
+  assert.deepEqual(spectrumFrom({ mode: "paste", text: "2.05 170.9\n" }, "hmbc"), {
+    format: "pasted",
+    text: "2.05 170.9\n",
+  });
+  assert.deepEqual(spectrumFrom({ mode: "upload", fileText: "h_ppm,c_ppm\n2.05,170.9\n" }, "hmbc"), {
+    format: "csv",
+    text: "h_ppm,c_ppm\n2.05,170.9\n",
+  });
+  assert.deepEqual(spectrumFrom({ mode: "table", rows: [cross("2.05", "170.9"), cross("", "")] }, "hmbc"), {
+    format: "csv",
+    text: "h_ppm,c_ppm\n2.05,170.9\n",
+  });
+  assert.throws(() => spectrumFrom({ mode: "table", rows: [cross("2.05", "")] }, "hmbc"), /13C/);
+});
+
 test("spectrumFrom: an upload without a file is refused", () => {
   assert.throws(() => spectrumFrom({ mode: "upload", fileText: null }, "carbon"), /file/);
 });

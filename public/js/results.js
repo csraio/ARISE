@@ -21,14 +21,16 @@ function csvField(value) {
 
 /**
  * The ranking as CSV, one row per candidate in rank order; reasons and notes joined by "; ".
- * The score columns are empty for a candidate not scored by predicted 13C shifts, and the
- * HSQC columns for one not scored against an HSQC.
+ * The score columns are empty for a candidate not scored by predicted 13C shifts, the HSQC
+ * columns for one not scored against an HSQC, and the HMBC ones for one not checked against an
+ * HMBC (the HMBC score alone when no cross peak was counted).
  */
 export function rankingCsv(ranking) {
   const header =
     "rank,cid,smiles,tier,assumed_overlaps,environments_fewest,environments_most,score," +
     "unexplained_peaks,overlapping_groups,hsqc_score,unexplained_cross_peaks," +
-    "hsqc_carbon_offset,combined_score,reasons,notes\n";
+    "hsqc_carbon_offset,hmbc_score,hmbc_explained,hmbc_four_bond,hmbc_unexplained,hmbc_unknown," +
+    "combined_score,reasons,notes\n";
   return (
     header +
     ranking.candidates
@@ -47,6 +49,11 @@ export function rankingCsv(ranking) {
           c.hsqc?.score ?? "",
           c.hsqc?.unexplained ?? "",
           c.hsqc?.carbon_offset ?? "",
+          c.hmbc?.score ?? "",
+          c.hmbc?.explained ?? "",
+          c.hmbc?.four_bond ?? "",
+          c.hmbc?.unexplained ?? "",
+          c.hmbc?.unknown ?? "",
           c.combined ?? "",
           c.reasons.join("; "),
           c.notes.join("; "),
@@ -151,6 +158,43 @@ export function hsqcPairingRows(candidate, crossPeaks) {
         atoms: s.atoms,
       };
     });
+}
+
+/**
+ * How a candidate explains the HMBC cross peaks: its score (lower is better; none when no
+ * cross peak could be counted) and how many cross peaks got each verdict, or "not scored".
+ */
+export function hmbcText(candidate) {
+  const h = candidate.hmbc;
+  if (h === null || h === undefined) return "not scored";
+  const parts = [h.score === null ? "no cross peak counted" : `score ${h.score}`];
+  for (const [count, name] of [
+    [h.explained, "explained"],
+    [h.four_bond, "four-bond"],
+    [h.unexplained, "unexplained"],
+    [h.unknown, "unknown"],
+  ]) {
+    if (count > 0) parts.push(`${count} ${name}`);
+  }
+  return parts.join(" · ");
+}
+
+/**
+ * One row per HMBC cross peak, in their order: its shifts, the candidate's verdict on it
+ * ("explained", "four-bond", "unexplained" or "unknown") and the bond count behind it (null
+ * when unknown or without a path). `crossPeaks` is the HMBC as the engine read it (readHmbc).
+ * The engine does not say which atoms a cross peak was put on, so `atoms` is empty.
+ */
+export function hmbcRows(candidate, crossPeaks) {
+  const h = candidate.hmbc;
+  if (h === null || h === undefined) return [];
+  return h.peaks.map((p, i) => ({
+    observedProton: crossPeaks[i].proton,
+    observedCarbon: crossPeaks[i].carbon,
+    verdict: p.verdict,
+    bonds: p.bonds,
+    atoms: [],
+  }));
 }
 
 /** The PubChem page of a compound. */

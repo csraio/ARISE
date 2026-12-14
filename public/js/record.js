@@ -6,8 +6,8 @@
 
 export const kRecordFormat = "arise-record";
 // 2: adds the 1H spectrum and the likely groups; 3: adds the shift table's fingerprint; 4: adds
-// the HSQC spectrum and the 1H table's fingerprint.
-export const kRecordVersion = 4;
+// the HSQC spectrum and the 1H table's fingerprint; 5: adds the HMBC spectrum.
+export const kRecordVersion = 5;
 
 /** A file that is not a usable record, with the reason. */
 export class RecordError extends Error {
@@ -43,7 +43,7 @@ export function makeRecord({
     queryDate,
     pubchemUrl,
     pubchemCsv,
-    spectra: { ...spectra, hsqc: spectra.hsqc ?? null },
+    spectra: { ...spectra, hsqc: spectra.hsqc ?? null, hmbc: spectra.hmbc ?? null },
     present,
     absent,
     likely: likely ?? [],
@@ -119,7 +119,12 @@ export function readRecord(text) {
   if (record.version === 3) {
     // Version 3 had no HSQC, so no 1H table either.
     const spectra = record.spectra !== null && typeof record.spectra === "object" ? { ...record.spectra, hsqc: null } : record.spectra;
-    record = { ...record, version: kRecordVersion, spectra, protonTable: null };
+    record = { ...record, version: 4, spectra, protonTable: null };
+  }
+  if (record.version === 4) {
+    // Version 4 had no HMBC.
+    const spectra = record.spectra !== null && typeof record.spectra === "object" ? { ...record.spectra, hmbc: null } : record.spectra;
+    record = { ...record, version: kRecordVersion, spectra };
   }
   if (record.version !== kRecordVersion) {
     throw new RecordError(`this record is version ${record.version}; this page reads versions 1 to ${kRecordVersion}`);
@@ -137,6 +142,7 @@ export function readRecord(text) {
   requireSpectrum(record.spectra, "dept90", true);
   requireSpectrum(record.spectra, "proton", true);
   requireSpectrum(record.spectra, "hsqc", true);
+  requireSpectrum(record.spectra, "hmbc", true);
   requireTable(record, "shiftTable");
   requireTable(record, "protonTable");
   if (record.ranking !== null && (typeof record.ranking !== "object" || !Array.isArray(record.ranking.candidates))) {

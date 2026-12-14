@@ -907,3 +907,8 @@ an HSQC, since its cross peaks find their atoms through the HSQC's pairings; wit
 not read. A candidate with no countable cross peak gets no HMBC score and its combined score is
 the 13C + HSQC one. The per-candidate HMBC verdicts are in the page's JSON (`"hmbc"`). Nothing
 was re-measured for this step.
+
+**On the page (2026-12-13, part D2).** The page has an HMBC panel next to the HSQC one, entered
+the same way, with a note when no HSQC is entered. The ranking gains an "HMBC check" column: its
+verdict counts, and per cross peak the verdict and bond count. Saved results become version 5,
+which keeps the HMBC, and the CSV gains the HMBC score and counts.

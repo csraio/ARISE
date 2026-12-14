@@ -16,6 +16,7 @@ const inputs = {
     dept90: null,
     proton: { format: "pasted", text: "3.81\t3\n" },
     hsqc: { format: "pasted", text: "3.81\t55.2\n" },
+    hmbc: { format: "csv", text: "h_ppm,c_ppm\n3.81,170.1\n" },
   },
   present: ["ketone"],
   absent: [],
@@ -29,7 +30,7 @@ const inputs = {
 test("a record reads back as written", () => {
   const record = makeRecord(inputs);
   assert.equal(record.format, "arise-record");
-  assert.equal(record.version, 4);
+  assert.equal(record.version, 5);
   assert.deepEqual(readRecord(recordJson(record)), record);
 });
 
@@ -46,21 +47,40 @@ test("a record without an HSQC records none", () => {
   assert.deepEqual(readRecord(recordJson(record)), record);
 });
 
+test("a record without an HMBC records none", () => {
+  const { hmbc, ...spectra } = inputs.spectra;
+  const record = makeRecord({ ...inputs, spectra });
+  assert.equal(record.spectra.hmbc, null);
+  assert.deepEqual(readRecord(recordJson(record)), record);
+});
+
+test("a version 4 record still opens, with no HMBC", () => {
+  const v4 = makeRecord(inputs);
+  const { hmbc, ...spectra } = v4.spectra;
+  const read = readRecord(JSON.stringify({ ...v4, version: 4, spectra }));
+  assert.equal(read.version, 5);
+  assert.equal(read.spectra.hmbc, null);
+  assert.deepEqual(read.spectra.hsqc, inputs.spectra.hsqc);
+  assert.deepEqual(read.protonTable, inputs.protonTable);
+});
+
 test("a version 3 record still opens, with no HSQC and no 1H table", () => {
   const { protonTable, ...v3 } = makeRecord(inputs);
-  const { hsqc, ...spectra } = v3.spectra;
+  const { hsqc, hmbc, ...spectra } = v3.spectra;
   const read = readRecord(JSON.stringify({ ...v3, version: 3, spectra }));
-  assert.equal(read.version, 4);
+  assert.equal(read.version, 5);
   assert.equal(read.spectra.hsqc, null);
+  assert.equal(read.spectra.hmbc, null);
   assert.equal(read.protonTable, null);
   assert.deepEqual(read.shiftTable, inputs.shiftTable);
 });
 
 test("a version 2 record still opens, with no shift table", () => {
   const { shiftTable, protonTable, ...v2 } = makeRecord(inputs);
-  const { hsqc, ...spectra } = v2.spectra;
+  const { hsqc, hmbc, ...spectra } = v2.spectra;
   const read = readRecord(JSON.stringify({ ...v2, version: 2, spectra }));
-  assert.equal(read.version, 4);
+  assert.equal(read.version, 5);
+  assert.equal(read.spectra.hmbc, null);
   assert.equal(read.shiftTable, null);
   assert.equal(read.protonTable, null);
   assert.equal(read.spectra.hsqc, null);
@@ -74,10 +94,11 @@ test("a record without a ranking is valid", () => {
 
 test("a version 1 record still opens, without 1H and likely groups", () => {
   const { likely, shiftTable, protonTable, ...v1 } = makeRecord(inputs);
-  const { proton, hsqc, ...spectra } = v1.spectra;
+  const { proton, hsqc, hmbc, ...spectra } = v1.spectra;
   const text = JSON.stringify({ ...v1, version: 1, spectra });
   const read = readRecord(text);
-  assert.equal(read.version, 4);
+  assert.equal(read.version, 5);
+  assert.equal(read.spectra.hmbc, null);
   assert.equal(read.spectra.hsqc, null);
   assert.equal(read.spectra.proton, null);
   assert.equal(read.shiftTable, null);
@@ -97,7 +118,7 @@ test("text that is not a record is refused with a reason", () => {
   rejects("not json", /not an ARISE record/);
   rejects("[]", /not an ARISE record/);
   rejects(JSON.stringify({ format: "something else", version: 1 }), /not an ARISE record/);
-  rejects(JSON.stringify({ ...makeRecord(inputs), version: 5 }), /version 5/);
+  rejects(JSON.stringify({ ...makeRecord(inputs), version: 6 }), /version 6/);
 });
 
 test("a record with a missing or wrong field is refused, naming the field", () => {
@@ -128,6 +149,10 @@ test("a record with a missing or wrong field is refused, naming the field", () =
   rejects(
     JSON.stringify({ ...record, spectra: { ...record.spectra, hsqc: { format: "pasted" } } }),
     /hsqc/,
+  );
+  rejects(
+    JSON.stringify({ ...record, spectra: { ...record.spectra, hmbc: { format: "csv", text: null } } }),
+    /hmbc/,
   );
   for (const table of ["abc", { sha256: 5 }, { sha256: "not hex" }, { sha256: "a".repeat(63) }]) {
     rejects(JSON.stringify({ ...record, shiftTable: table }), /shiftTable/);
