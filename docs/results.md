@@ -571,6 +571,24 @@ Chosen: **13C + 2 × HSQC, B2** (lowest median rank).
 A two-sided exact sign test on the paired counts (ties dropped) was not stated beforehand and
 is given only as a description: p = 2.3 × 10⁻⁸ for C-H1 and 4 × 10⁻⁷⁸ for C-H2.
 
+**C-H2 re-analysed with mid-ranks (2026-12-13, after the results were seen).** The C-H2
+count above could not show a single "worse": with worst-case ranks a second sort key can only
+lift the true structure, so its 0 worse was guaranteed by construction (found while writing
+P5's method; `docs/methods/p4_hsqc.md`, Changes). The figures above stay as they were run. As a
+corrected description, not a confirmation (the held-out half had been seen), both orderings
+were re-ranked with **mid-ranks**, where tied candidates share the middle place:
+- **BMRB held-out half (259), tier alone → HSQC alone, B2: 249 better, 0 the same, 10 worse**
+  (two-sided exact sign test p = 7 × 10⁻⁶¹; the worst-case count was 258, 1, 0).
+- **Secondary set (217), the same comparison: 212 better, 0 the same, 5 worse** (p = 4 × 10⁻⁵⁶;
+  the worst-case count, never reported above, was 217, 0, 0).
+
+So the HSQC alone does carry information of its own: the true structure lands above the
+middle of its carbon-fit tier in 96% of BMRB cases. The 10 cases where it lands below are
+the honest "worse" the original count could not show. Reruns: workflow runs 49192082636
+(part C) and 49192104407 (C2), PR #79. Every worst-case rank they wrote is identical to the
+published files; `docs/data/p4_ranking*/cases.tsv` now carry three mid-rank columns at the
+end, and each folder's `report_ch2_reanalysis.txt` is the rerun's report.
+
 **Seen in the results, not tested by the method:**
 - **B2 (fitting one 13C offset per sample) helps at every w,** as `hsqc_offsets.md` led to
   expect: BMRB's samples are mostly in D2O, where HSQC and 1D 13C coordinates differ by a
@@ -664,6 +682,11 @@ Case by case, C2 against part C on the held-out half:
 - 13C alone: 170 better, 64 the same, 25 worse.
 
 Within C2, 13C alone → combined: 150 better, 30 the same, 79 worse (part C: 158, 28, 73).
+
+C-H2 with mid-ranks (the re-analysis under part C, after the results were seen): tier alone →
+HSQC alone, B2, 249 better, 0 the same, 10 worse (p = 7 × 10⁻⁶¹). The counts match part C's;
+the cases' mid-ranks do not (155 of the 259 differ). All but two cases fall on the same side
+of the middle in both; those two swap sides in opposite directions, so the counts are equal.
 
 **Expectations.**
 - **C2-E1** (the tuning half chooses 13C + 2 × HSQC, B2 again): **as expected.** 1 × HSQC with

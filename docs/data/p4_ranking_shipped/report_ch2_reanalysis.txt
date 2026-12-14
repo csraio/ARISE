@@ -1,0 +1,35 @@
+# Commit addc998415e8f13d0239b53a017f1a373a25a34b, run 49192104407, ref refs/pull/79/merge, report part-c2.
+Running main() from /home/runner/work/ARISE/ARISE/build/release/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = *HsqcRankingShippedTable
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CarbonFitReference
+[ RUN      ] CarbonFitReference.DISABLED_HsqcRankingShippedTable
+[ part C2 ] 694 BMRB cases; the 13C table (extract filled from 677851 NMRexp labels) leaves out 1299 extract records and 58 NMRexp labels with a BMRB structure; the 1H table leaves out 793 1H extract records with a BMRB structure
+[ part C2 ] ranked 551 (292 tuning, 259 held out); not ranked: 6 no 13C list, 0 no HSQC list, 0 structure not read as BMRB gives it, 131 formula without a snapshot, 6 true structure not among the cleaned candidates; 0 ranked with several true candidates
+[ part C2 ] tuning half (odd entries):
+  carbon-fit tier alone: 292 records: median 712, 90th percentile 3843, worst 14099; first 0, top 10 4
+  13C alone: 292 records: median 23, 90th percentile 278, worst 3208; first 40, top 10 115
+  HSQC alone, B1: 292 records: median 20, 90th percentile 240, worst 3208; first 42, top 10 113
+  HSQC alone, B2: 292 records: median 14, 90th percentile 195, worst 3208; first 65, top 10 134
+  13C + 0.5 x HSQC, B1: 292 records: median 20, 90th percentile 168, worst 1906; first 48, top 10 122
+  13C + 0.5 x HSQC, B2: 292 records: median 16, 90th percentile 150, worst 1252; first 47, top 10 132
+  13C + 1 x HSQC, B1: 292 records: median 18, 90th percentile 163, worst 1796; first 47, top 10 123
+  13C + 1 x HSQC, B2: 292 records: median 13, 90th percentile 138, worst 1143; first 51, top 10 134
+  13C + 2 x HSQC, B1: 292 records: median 19, 90th percentile 159, worst 1892; first 45, top 10 121
+  13C + 2 x HSQC, B2: 292 records: median 13, 90th percentile 138, worst 1117; first 57, top 10 138
+[ part C2 ] chosen on the tuning half: 13C + 2 x HSQC, B2
+[ part C2 ] held-out half (even entries):
+  carbon-fit tier alone: 259 records: median 552, 90th percentile 3255, worst 7872; first 0, top 10 6
+  13C alone: 259 records: median 21, 90th percentile 407, worst 4890; first 30, top 10 103
+  HSQC alone, B2: 259 records: median 13, 90th percentile 206, worst 4890; first 42, top 10 112
+  13C + 2 x HSQC, B2: 259 records: median 15, 90th percentile 164, worst 4890; first 36, top 10 113
+  C-H1, 13C alone -> 13C + 2 x HSQC, B2: 150 better, 30 same, 79 worse
+  C-H2, tier alone -> HSQC alone, B2: 258 better, 1 same, 0 worse
+  C-H2 re-analysis, after the results were seen (mid-ranks), tier alone -> HSQC alone, B2: 249 better, 0 same, 10 worse (sign test p = 7.1e-61)
+[       OK ] CarbonFitReference.DISABLED_HsqcRankingShippedTable (96696 ms)
+[----------] 1 test from CarbonFitReference (96696 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (96696 ms total)
+[  PASSED  ] 1 test.
