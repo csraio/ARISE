@@ -898,3 +898,12 @@ unpacked:
 
     ARISE_SNAPSHOT_DIR=<dir> ARISE_P5_OUT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
       --gtest_also_run_disabled_tests --gtest_filter='*HmbcRankingPartC'
+
+**In the engine (2026-12-13, part D).** `pipeline::rank` now reads an HMBC list
+(`pipeline::read_hmbc`; pasted or CSV, one 1H and one 13C shift per cross peak) and orders
+candidates by tier, then 13C score + 2 × HSQC score + ½ × HMBC score (`pipeline::kHmbcWeight`;
+four-bond cost ½ of the cap, `pipeline::hmbc_options`). As in part C, an HMBC is used only with
+an HSQC, since its cross peaks find their atoms through the HSQC's pairings; without one it is
+not read. A candidate with no countable cross peak gets no HMBC score and its combined score is
+the 13C + HSQC one. The per-candidate HMBC verdicts are in the page's JSON (`"hmbc"`). Nothing
+was re-measured for this step.

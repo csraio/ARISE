@@ -196,6 +196,24 @@ test("readHsqc is null without an HSQC and reads pasted and CSV text alike", () 
   );
 });
 
+test("readHmbc is null without an HMBC and reads pasted and CSV text alike", () => {
+  // Illustrative cross peaks, not measured data: 1H shift, then 13C shift.
+  const pasted = "1H\t13C\n7.28\t128.4\t0\n2.65\t29\t-0.8\n";
+  const csv = "h_ppm,c_ppm,intensity\n7.28,128.4,0\n2.65,29,-0.8\n";
+  assert.equal(engine.readHmbc(pastedSpectra(benchmark)), null);
+  const expected = [
+    { proton: 7.28, carbon: 128.4, intensity: 0 },
+    { proton: 2.65, carbon: 29, intensity: -0.8 },
+  ];
+  const withHmbc = (format, text) => ({ ...pastedSpectra(benchmark), hmbc: { format, text } });
+  assert.deepEqual(engine.readHmbc(withHmbc("pasted", pasted)), expected);
+  assert.deepEqual(engine.readHmbc(withHmbc("csv", csv)), expected);
+  assert.throws(
+    () => engine.readHmbc(withHmbc("pasted", "128.4\t7.28\n")),
+    (error) => error instanceof EngineError && error.code === "OutOfRange" && error.message.startsWith("HMBC spectrum"),
+  );
+});
+
 test("suggest gives 1H evidence for each round-1 window, with its precision", () => {
   const suggestions = engine.suggest(withProtons(roundOneProtonText()), true);
   for (const window of roundOneProtonWindows()) {

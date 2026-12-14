@@ -219,4 +219,18 @@ core::Result<std::vector<CorrelationPeak>> parse_pasted_hsqc(std::string_view te
     return peaks;
 }
 
+core::Result<std::vector<CorrelationPeak>> parse_pasted_hmbc(std::string_view text) {
+    auto peaks = read_pasted<CorrelationPeak>(
+        text, hsqc_layout(), is_hsqc_header, [](const detail::TableRow& row) {
+            return detail::to_correlation_peak(row, kPastedHsqcNames, false);
+        });
+    if (peaks.ok() && peaks.value().empty()) {
+        return core::Error{
+            .code = core::ErrorCode::ParseError,
+            .message = "no HMBC cross peaks: paste one 1H shift and one 13C shift per line",
+        };
+    }
+    return peaks;
+}
+
 }  // namespace arise::io

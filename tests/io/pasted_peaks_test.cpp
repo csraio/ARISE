@@ -27,9 +27,11 @@ using arise::io::kMinProtonShift;
 using arise::io::ObservedPeak;
 using arise::io::parse_carbon_csv;
 using arise::io::parse_dept_csv;
+using arise::io::parse_hmbc_csv;
 using arise::io::parse_hsqc_csv;
 using arise::io::parse_pasted_carbon;
 using arise::io::parse_pasted_dept;
+using arise::io::parse_pasted_hmbc;
 using arise::io::parse_pasted_hsqc;
 using arise::io::parse_pasted_protons;
 using arise::io::parse_peak_csv;
@@ -315,6 +317,65 @@ TEST(PastedHsqc, LayoutErrorsAreParseErrors) {
 TEST(PastedHsqc, NoPeaksIsAnError) {
     expect_error(parse_pasted_hsqc, "", ErrorCode::ParseError, {"no HSQC cross peaks"});
     expect_error(parse_pasted_hsqc, "# none\n\n", ErrorCode::ParseError, {"no HSQC cross peaks"});
+}
+
+// ---- HMBC -------------------------------------------------------------------------
+
+TEST(PastedHmbc, ReadsA1HShiftThenA13CShiftThenAnOptionalIntensity) {
+    const auto result = parse_pasted_hmbc("7.28\t128.4\n2.65 29.0 -0.8\n1.24;15.6\n");
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const std::vector<CorrelationPeak> expected{
+        {.proton = Ppm{7.28}, .carbon = Ppm{128.4}, .intensity = std::nullopt},
+        {.proton = Ppm{2.65}, .carbon = Ppm{29.0}, .intensity = -0.8},
+        {.proton = Ppm{1.24}, .carbon = Ppm{15.6}, .intensity = std::nullopt},
+    };
+    EXPECT_EQ(result.value(), expected);
+}
+
+TEST(PastedHmbc, GivesTheSamePeaksAsTheCsvReader) {
+    const auto pasted = parse_pasted_hmbc("7.28\t128.4\t0\n2.65\t29.0\t-0.8\n");
+    const auto csv = parse_hmbc_csv("h_ppm,c_ppm,intensity\n7.28,128.4,0\n2.65,29.0,-0.8\n");
+    ASSERT_TRUE(pasted.ok()) << pasted.error().message;
+    ASSERT_TRUE(csv.ok()) << csv.error().message;
+    EXPECT_EQ(pasted.value(), csv.value());
+}
+
+TEST(PastedHmbc, AZeroIntensityIsAllowedSinceItsSignIsNotUsed) {
+    const auto result = parse_pasted_hmbc("7.28 128.4 0\n");
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value()[0].intensity, 0.0);
+}
+
+TEST(PastedHmbc, SkipsAHeaderWhoseEveryFieldHasALetter) {
+    for (const auto* header : {"1H\t13C", "H ppm; C ppm", "1H\t13C\tIntensity"}) {
+        const auto result = parse_pasted_hmbc(std::string{header} + "\n7.28\t128.4\n");
+        ASSERT_TRUE(result.ok()) << header << ": " << result.error().message;
+        EXPECT_EQ(result.value().size(), 1U) << header;
+    }
+    expect_error(parse_pasted_hmbc, "7,28\t128.4\n", ErrorCode::ParseError, {"line 1"});
+    expect_error(parse_pasted_hmbc, "7.28\t128.4\n1H\t13C\n", ErrorCode::ParseError, {"line 2"});
+}
+
+TEST(PastedHmbc, LimitsAreTheCsvReadersLimits) {
+    const auto edges = parse_pasted_hmbc("-10 -50\n25 300\n");
+    ASSERT_TRUE(edges.ok()) << edges.error().message;
+    EXPECT_EQ(edges.value()[0].proton, kMinProtonShift);
+    EXPECT_EQ(edges.value()[1].carbon, kMaxCarbonShift);
+    expect_error(parse_pasted_hmbc, "7.28 310\n", ErrorCode::OutOfRange, {"line 1", "13C"});
+    expect_error(parse_pasted_hmbc, "128.4\t7.28\n", ErrorCode::OutOfRange,
+                 {"line 1", "128.4", "1H shift first"});
+}
+
+TEST(PastedHmbc, LayoutErrorsAreParseErrors) {
+    expect_error(parse_pasted_hmbc, "7.28\n", ErrorCode::ParseError,
+                 {"line 1", "a 1H shift and a 13C shift"});
+    expect_error(parse_pasted_hmbc, "7.28 128.4 1 2\n", ErrorCode::ParseError, {"line 1"});
+    expect_error(parse_pasted_hmbc, "7.28 abc\n", ErrorCode::ParseError, {"line 1", "abc"});
+}
+
+TEST(PastedHmbc, NoPeaksIsAnError) {
+    expect_error(parse_pasted_hmbc, "", ErrorCode::ParseError, {"no HMBC cross peaks"});
+    expect_error(parse_pasted_hmbc, "# none\n\n", ErrorCode::ParseError, {"no HMBC cross peaks"});
 }
 
 }  // namespace

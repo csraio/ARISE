@@ -12,12 +12,14 @@
 #include "arise/filter/carbon_fit.hpp"
 #include "arise/filter/groups.hpp"
 #include "arise/filter/proton_groups.hpp"
+#include "arise/hmbc/partners.hpp"
 #include "arise/io/carbon_csv.hpp"
 #include "arise/io/correlation_csv.hpp"
 #include "arise/io/pasted_peaks.hpp"
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/hmbc_score.hpp"
 #include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
@@ -495,6 +497,7 @@ arise::pipeline::RankedCandidate expected_candidate(const DirectRanking& direct,
         .notes = fit.notes,
         .prediction = std::nullopt,
         .hsqc = std::nullopt,
+        .hmbc = std::nullopt,
         .combined = std::nullopt,
     };
 }
@@ -518,6 +521,7 @@ arise::pipeline::RankedCandidate expected_soft(
         .notes = fit.notes,
         .prediction = std::nullopt,
         .hsqc = std::nullopt,
+        .hmbc = std::nullopt,
         .combined = std::nullopt,
     };
 }
@@ -903,6 +907,201 @@ TEST(PipelineRank, AnHsqcThatDoesNotReadIsAnErrorWhenItWouldBeUsed) {
     ASSERT_FALSE(ranking.ok());
     EXPECT_EQ(ranking.error().code, ErrorCode::ParseError);
     EXPECT_TRUE(ranking.error().message.starts_with("HSQC spectrum:")) << ranking.error().message;
+}
+
+// ---- rank with an HMBC as well (P5 part D) ---------------------------------------------
+
+// Illustrative cross peaks, not measured data: two of kSomeHsqc's 1H shifts against each of the
+// first four 13C peaks of some_spectrum(), so every cross peak has an HSQC and a 13C partner.
+std::string some_hmbc() {
+    const auto peaks = arise::pipeline::read_spectra(some_spectrum());
+    EXPECT_TRUE(peaks.ok());
+    std::string text;
+    for (std::size_t i = 0; peaks.ok() && i < 4 && i < peaks.value().size(); ++i) {
+        for (const auto* proton : {"4.1", "1.2"}) {
+            text +=
+                std::string{proton} + "\t" + std::to_string(peaks.value()[i].shift.value()) + "\n";
+        }
+    }
+    return text;
+}
+
+SpectraText with_hmbc(SpectraText spectra, TextFormat format, std::string text) {
+    spectra.hmbc = SpectrumText{.format = format, .text = std::move(text)};
+    return spectra;
+}
+
+SpectraText some_hmbc_spectra() {
+    return with_hmbc(some_hsqc_spectra(), TextFormat::Pasted, some_hmbc());
+}
+
+TEST(PipelineReadHmbc, NoHmbcIsNone) {
+    const auto hmbc = arise::pipeline::read_hmbc(some_hsqc_spectra());
+    ASSERT_TRUE(hmbc.ok()) << hmbc.error().message;
+    EXPECT_FALSE(hmbc.value().has_value());
+}
+
+TEST(PipelineReadHmbc, CsvAndPastedTextGiveTheIoReadersPeaks) {
+    const auto pasted_text = some_hmbc();
+    std::string csv = "h_ppm,c_ppm\n" + pasted_text;
+    std::replace(csv.begin(), csv.end(), '\t', ',');
+    const auto pasted = arise::pipeline::read_hmbc(some_hmbc_spectra());
+    const auto from_csv =
+        arise::pipeline::read_hmbc(with_hmbc(some_hsqc_spectra(), TextFormat::Csv, csv));
+    ASSERT_TRUE(pasted.ok()) << pasted.error().message;
+    ASSERT_TRUE(from_csv.ok()) << from_csv.error().message;
+    ASSERT_TRUE(pasted.value().has_value() && from_csv.value().has_value());
+    EXPECT_EQ(pasted.value(), from_csv.value());
+    EXPECT_EQ(pasted.value().value_or(std::vector<arise::io::CorrelationPeak>{}),
+              arise::io::parse_pasted_hmbc(pasted_text).value());
+    EXPECT_EQ(from_csv.value().value_or(std::vector<arise::io::CorrelationPeak>{}),
+              arise::io::parse_hmbc_csv(csv).value());
+}
+
+TEST(PipelineReadHmbc, ErrorsNameTheSpectrumAndKeepTheirCode) {
+    const auto parse = arise::pipeline::read_hmbc(
+        with_hmbc(some_hsqc_spectra(), TextFormat::Pasted, "7,28 128.4\n"));
+    ASSERT_FALSE(parse.ok());
+    EXPECT_EQ(parse.error().code, ErrorCode::ParseError);
+    EXPECT_TRUE(parse.error().message.starts_with("HMBC spectrum: line 1"))
+        << parse.error().message;
+    const auto range = arise::pipeline::read_hmbc(
+        with_hmbc(some_hsqc_spectra(), TextFormat::Pasted, "128.4 7.28\n"));
+    ASSERT_FALSE(range.ok());
+    EXPECT_EQ(range.error().code, ErrorCode::OutOfRange);
+}
+
+TEST(PipelineRank, TheHmbcWeightAndOptionsAreThoseChosenInP5PartC) {
+    // docs/results.md, P5 part C: C-H1 held on both sets, so the page uses BMRB's choice,
+    // base + 0.5 x HMBC with a four-bond cost of half the cap.
+    EXPECT_EQ(arise::pipeline::kHmbcWeight, 0.5);
+    const auto options = arise::pipeline::hmbc_options();
+    EXPECT_EQ(options.four_bond, 0.5);
+    EXPECT_EQ(options.cap, arise::predict::HmbcScoreOptions{}.cap);
+}
+
+// score_hmbc run directly on a candidate's own 13C and HSQC pairings and the spectra's partners.
+void direct_hmbc(const arise::pipeline::RankedCandidate& candidate, const SpectraText& spectra,
+                 std::optional<arise::predict::HmbcScore>& out) {
+    const auto molecule = arise::chem::parse_smiles(candidate.smiles);
+    const auto carbon = arise::pipeline::read_spectra(spectra);
+    const auto hsqc = arise::pipeline::read_hsqc(spectra);
+    const auto hmbc = arise::pipeline::read_hmbc(spectra);
+    ASSERT_TRUE(molecule.ok() && carbon.ok() && hsqc.ok() && hmbc.ok());
+    const auto& hsqc_peaks = hsqc.value();
+    const auto& hmbc_peaks = hmbc.value();
+    ASSERT_TRUE(hsqc_peaks.has_value() && hmbc_peaks.has_value() &&
+                candidate.prediction.has_value() && candidate.hsqc.has_value());
+    const auto partners = arise::hmbc::find_partners(*hmbc_peaks, *hsqc_peaks, carbon.value());
+    ASSERT_TRUE(partners.ok());
+    const auto direct =
+        arise::predict::score_hmbc(molecule.value(), *candidate.prediction, *candidate.hsqc,
+                                   partners.value(), arise::pipeline::hmbc_options());
+    ASSERT_TRUE(direct.ok()) << direct.error().message;
+    out = direct.value();
+}
+
+// A candidate's HMBC score: none when eliminated, else score_hmbc's own on the candidate's own
+// 13C and HSQC pairings, and the combined score adds kHmbcWeight times it (0 without one).
+void expect_hmbc_score(const arise::pipeline::RankedCandidate& candidate,
+                       const SpectraText& spectra) {
+    SCOPED_TRACE("CID " + std::to_string(candidate.cid));
+    if (candidate.verdict.tier == Tier::Eliminated) {
+        EXPECT_FALSE(candidate.hmbc.has_value());
+        return;
+    }
+    std::optional<arise::predict::HmbcScore> direct;
+    direct_hmbc(candidate, spectra, direct);
+    ASSERT_TRUE(direct.has_value() && candidate.prediction.has_value() &&
+                candidate.hsqc.has_value());
+    EXPECT_EQ(candidate.hmbc, direct);
+    const double expected = candidate.prediction->score +
+                            (arise::pipeline::kHsqcWeight * candidate.hsqc->score) +
+                            (arise::pipeline::kHmbcWeight * direct->score.value_or(0.0));
+    EXPECT_EQ(candidate.combined, std::optional{expected});
+}
+
+TEST(PipelineRank, WithAnHmbcScoresEveryCandidateNotEliminatedAsScoreHmbcDoes) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto spectra = some_hmbc_spectra();
+    const auto ranking =
+        rank("C4H8O2", csv, spectra, no_groups(), kDefaults, small_table(), small_proton_table());
+    ASSERT_TRUE(ranking.ok()) << ranking.error().message;
+    std::size_t scored = 0;
+    for (const auto& candidate : ranking.value().candidates) {
+        expect_hmbc_score(candidate, spectra);
+        scored += candidate.hmbc.has_value() && candidate.hmbc->score.has_value() ? 1U : 0U;
+    }
+    EXPECT_GT(scored, 0U);
+}
+
+TEST(PipelineRank, WithAnHmbcOrdersByTierThenCombinedScoreThenCleanedOrder) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto with = rank("C4H8O2", csv, some_hmbc_spectra(), no_groups(), kDefaults,
+                           small_table(), small_proton_table());
+    const auto without = rank("C4H8O2", csv, some_hsqc_spectra(), no_groups(), kDefaults,
+                              small_table(), small_proton_table());
+    ASSERT_TRUE(with.ok() && without.ok());
+    const auto cleaned = cleaned_names(csv);
+    const auto place = [&](std::uint64_t cid) {
+        const auto at = std::find(cleaned.begin(), cleaned.end(), "CID " + std::to_string(cid));
+        EXPECT_NE(at, cleaned.end()) << cid;
+        return at - cleaned.begin();
+    };
+    const auto& candidates = with.value().candidates;
+    for (std::size_t i = 1; i < candidates.size(); ++i) {
+        expect_in_combined_order(candidates[i - 1], candidates[i], place);
+    }
+    // The HMBC changes the order somewhere, so the test would notice it being ignored.
+    std::vector<std::uint64_t> with_order;
+    std::vector<std::uint64_t> without_order;
+    with_order.reserve(candidates.size());
+    without_order.reserve(without.value().candidates.size());
+    for (const auto& candidate : candidates) {
+        with_order.push_back(candidate.cid);
+    }
+    for (const auto& candidate : without.value().candidates) {
+        without_order.push_back(candidate.cid);
+    }
+    EXPECT_NE(with_order, without_order);
+}
+
+TEST(PipelineRank, WithoutAnHsqcAnHmbcIsNotUsed) {
+    // HMBC partners come through the HSQC's pairings (docs/methods/p5_hmbc.md, B1).
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto carbon = small_table();
+    const auto proton = small_proton_table();
+    const auto hmbc_only =
+        rank("C4H8O2", csv, with_hmbc(some_spectrum(), TextFormat::Pasted, "7,28 bad\n"),
+             no_groups(), kDefaults, carbon, proton);
+    const auto plain = rank("C4H8O2", csv, some_spectrum(), no_groups(), kDefaults, carbon, proton);
+    ASSERT_TRUE(hmbc_only.ok() && plain.ok());
+    EXPECT_EQ(hmbc_only.value(), plain.value());
+}
+
+TEST(PipelineRank, WithoutAnHmbcTheHsqcRankingIsUnchanged) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto ranking = rank("C4H8O2", csv, some_hsqc_spectra(), no_groups(), kDefaults,
+                              small_table(), small_proton_table());
+    ASSERT_TRUE(ranking.ok());
+    for (const auto& candidate : ranking.value().candidates) {
+        EXPECT_FALSE(candidate.hmbc.has_value()) << candidate.cid;
+        if (candidate.prediction.has_value() && candidate.hsqc.has_value()) {
+            EXPECT_EQ(candidate.combined,
+                      std::optional{candidate.prediction->score +
+                                    (arise::pipeline::kHsqcWeight * candidate.hsqc->score)});
+        }
+    }
+}
+
+TEST(PipelineRank, AnHmbcThatDoesNotReadIsAnErrorWhenItWouldBeUsed) {
+    const auto csv = std::string{arise::test::kPubChemC4H8O2};
+    const auto ranking =
+        rank("C4H8O2", csv, with_hmbc(some_hsqc_spectra(), TextFormat::Pasted, "7,28 128.4\n"),
+             no_groups(), kDefaults, small_table(), small_proton_table());
+    ASSERT_FALSE(ranking.ok());
+    EXPECT_EQ(ranking.error().code, ErrorCode::ParseError);
+    EXPECT_TRUE(ranking.error().message.starts_with("HMBC spectrum:")) << ranking.error().message;
 }
 
 TEST(PipelineRank, ALikelyGroupBackBurnersAndKeepsTheCarbonFit) {

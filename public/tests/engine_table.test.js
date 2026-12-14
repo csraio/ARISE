@@ -195,6 +195,56 @@ test("rank rejects a 1H table without a 13C table, or one that is not a table", 
   }
 });
 
+// ---- the HMBC score (P5) ----------------------------------------------------------------
+
+// Illustrative cross peaks, not measured data: two of someHsqc's 1H shifts against each of
+// the first four 13C peaks, so every cross peak has an HSQC and a 13C partner.
+function someHmbc() {
+  const carbons = engine.readSpectra(pastedSpectra(benchmark)).slice(0, 4);
+  return carbons.flatMap((peak) => ["3.7", "1.2"].map((h) => `${h}\t${peak.shift}\n`)).join("");
+}
+
+function withHmbc(spectra, text = someHmbc()) {
+  return { ...spectra, hmbc: { format: "pasted", text } };
+}
+
+test("rank with an HSQC and an HMBC scores every candidate not eliminated against both", () => {
+  const ranking = rankBenchmark({ table, protonTable, spectra: withHmbc(withHsqc()) });
+  const crossPeaks = engine.readHmbc(withHmbc(withHsqc())).length;
+  let scored = 0;
+  for (const c of ranking.candidates) {
+    if (c.tier === "eliminated") {
+      assert.equal(c.hmbc, null, `CID ${c.cid}`);
+      continue;
+    }
+    assert.equal(c.hmbc.peaks.length, crossPeaks, `CID ${c.cid}`);
+    const counted = c.hmbc.explained + c.hmbc.four_bond + c.hmbc.unexplained;
+    assert.equal(counted + c.hmbc.unknown, crossPeaks, `CID ${c.cid}`);
+    scored += c.hmbc.score === null ? 0 : 1;
+    // 13C + 2 x HSQC + 0.5 x HMBC (no HMBC score adds nothing), to the JSON's three decimals.
+    const expected = c.prediction.score + 2 * c.hsqc.score + 0.5 * (c.hmbc.score ?? 0);
+    assert.ok(Math.abs(c.combined - expected) <= 0.003, `CID ${c.cid}`);
+  }
+  assert.ok(scored > 0);
+});
+
+test("rank ignores an HMBC without an HSQC, and without an HMBC nothing changes", () => {
+  assert.equal(
+    JSON.stringify(rankBenchmark({ table, protonTable, spectra: withHmbc(pastedSpectra(benchmark), "7,3 bad\n") })),
+    JSON.stringify(rankBenchmark({ table, protonTable })),
+  );
+  for (const c of rankBenchmark({ table, protonTable, spectra: withHsqc() }).candidates) {
+    assert.equal(c.hmbc, null, `CID ${c.cid}`);
+  }
+});
+
+test("rank passes an HMBC that does not read on as an error naming it", () => {
+  assert.throws(
+    () => rankBenchmark({ table, protonTable, spectra: withHmbc(withHsqc(), "7,3 128\n") }),
+    (error) => error instanceof EngineError && error.code === "ParseError" && error.message.startsWith("HMBC spectrum"),
+  );
+});
+
 test("rank passes an HSQC that does not read on as an error naming it", () => {
   assert.throws(
     () => rankBenchmark({ table, protonTable, spectra: withHsqc("7,3 128\n") }),
