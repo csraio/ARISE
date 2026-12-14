@@ -1,0 +1,43 @@
+# Commit addc998415e8f13d0239b53a017f1a373a25a34b, run 49192082636, ref refs/pull/79/merge, report part-c.
+Running main() from /home/runner/work/ARISE/ARISE/build/release/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = *HsqcRankingPartC
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CarbonFitReference
+[ RUN      ] CarbonFitReference.DISABLED_HsqcRankingPartC
+[ part C ] 694 BMRB cases; the 13C table leaves out 1299 13C extract records with a BMRB structure; the 1H table leaves out 793 1H extract records with a BMRB structure
+[ part C ] ranked 551 (292 tuning, 259 held out); not ranked: 6 no 13C list, 0 no HSQC list, 0 structure not read as BMRB gives it, 131 formula without a snapshot, 6 true structure not among the cleaned candidates; 0 ranked with several true candidates
+[ part C ] tuning half (odd entries):
+  carbon-fit tier alone: 292 records: median 712, 90th percentile 3843, worst 14099; first 0, top 10 4
+  13C alone: 292 records: median 28, 90th percentile 291, worst 3478; first 29, top 10 111
+  HSQC alone, B1: 292 records: median 21, 90th percentile 271, worst 3211; first 39, top 10 109
+  HSQC alone, B2: 292 records: median 16, 90th percentile 192, worst 3208; first 58, top 10 131
+  13C + 0.5 x HSQC, B1: 292 records: median 21, 90th percentile 209, worst 3065; first 40, top 10 117
+  13C + 0.5 x HSQC, B2: 292 records: median 20, 90th percentile 190, worst 2426; first 36, top 10 123
+  13C + 1 x HSQC, B1: 292 records: median 21, 90th percentile 183, worst 3024; first 42, top 10 118
+  13C + 1 x HSQC, B2: 292 records: median 16, 90th percentile 157, worst 2149; first 47, top 10 123
+  13C + 2 x HSQC, B1: 292 records: median 20, 90th percentile 197, worst 3045; first 44, top 10 114
+  13C + 2 x HSQC, B2: 292 records: median 15, 90th percentile 146, worst 1982; first 57, top 10 132
+[ part C ] chosen on the tuning half: 13C + 2 x HSQC, B2
+[ part C ] held-out half (even entries):
+  carbon-fit tier alone: 259 records: median 552, 90th percentile 3255, worst 7872; first 0, top 10 6
+  13C alone: 259 records: median 29, 90th percentile 471, worst 4891; first 25, top 10 97
+  HSQC alone, B2: 259 records: median 15, 90th percentile 260, worst 4890; first 40, top 10 110
+  13C + 2 x HSQC, B2: 259 records: median 15, 90th percentile 208, worst 4890; first 35, top 10 110
+  C-H1, 13C alone -> 13C + 2 x HSQC, B2: 158 better, 28 same, 73 worse
+  C-H2, tier alone -> HSQC alone, B2: 258 better, 1 same, 0 worse
+  C-H2 re-analysis, after the results were seen (mid-ranks), tier alone -> HSQC alone, B2: 249 better, 0 same, 10 worse (sign test p = 7.1e-61)
+[ part C, P2b rebuilt HSQC ] 217 of 894 P2b records ranked; not ranked: 628 no 1H record, 49 a carbon with hydrogens without a 1H shift, 0 structure in the 1H table's training half
+  carbon-fit tier alone: 217 records: median 917, 90th percentile 3327, worst 10062; first 0, top 10 2
+  13C alone: 217 records: median 12, 90th percentile 161, worst 452; first 42, top 10 100
+  HSQC alone, B2: 217 records: median 13, 90th percentile 150, worst 2308; first 43, top 10 97
+  13C + 2 x HSQC, B2: 217 records: median 9, 90th percentile 120, worst 1535; first 62, top 10 115
+  13C alone -> 13C + 2 x HSQC, B2: 112 better, 30 same, 75 worse
+  tier alone -> HSQC alone, B2: 217 better, 0 same, 0 worse
+  re-analysis, after the results were seen (mid-ranks), tier alone -> HSQC alone, B2: 212 better, 0 same, 5 worse (sign test p = 3.7e-56)
+[       OK ] CarbonFitReference.DISABLED_HsqcRankingPartC (82177 ms)
+[----------] 1 test from CarbonFitReference (82177 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (82177 ms total)
+[  PASSED  ] 1 test.
