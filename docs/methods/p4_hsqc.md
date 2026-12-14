@@ -248,3 +248,17 @@ a choice made on these cases a second time would be tuned on seen data.
   and the counts-only run was repeated cleanly (locally, under asan) before the real run.
   The results section adds, as in part C, two-sided exact sign tests given only as a
   description, and the within-C2 count of 13C alone against the combination.
+- **C-H2 re-analysis (2026-12-13), made after the results were seen.** Writing P5's method
+  showed that C-H2 as tested here could not fail. It compares "tier, then the HSQC alone" with
+  "tier alone" using worst-case ranks, where every candidate tied with the true structure counts
+  ahead of it. Adding a second sort key can then only lift the true structure, so "worse" was
+  impossible: part C's 258 better, 1 the same, 0 worse had its 0 by construction, and so did
+  the secondary set's count. The chemist asked for the re-analysis P5 uses: **mid-ranks** for
+  both orderings, where tied candidates share the middle place, 1 + (candidates ahead) +
+  (candidates tied) / 2. If the HSQC carried no information, the true structure would land
+  above and below the middle of its tier about equally often, so the sign test has a real
+  null. The HSQC-alone ordering keeps the variant part C chose (B2) and has no tie-break, as
+  before. This is a **re-analysis, not a new test**: the held-out halves had been seen, so its
+  numbers are a corrected description, reported beside the original figures, which stay in
+  place with the flaw noted. Nothing else in part C or C2 changes; their reports rerun with
+  the same code paths, so every other figure must come out unchanged.

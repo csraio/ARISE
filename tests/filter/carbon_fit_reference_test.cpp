@@ -1720,6 +1720,35 @@ std::string paired_change(const std::vector<std::size_t>& before,
     return std::to_string(better) + " better, " + std::to_string(before.size() - better - worse) +
            " same, " + std::to_string(worse) + " worse";
 }
+
+// The two-sided exact sign test's p for `better` against `worse` (ties already dropped): twice
+// the binomial(n, 1/2) probability of a count no larger than the smaller one, at most 1.
+double sign_test_p(std::size_t better, std::size_t worse) {
+    const std::size_t n = better + worse;
+    const std::size_t k = std::min(better, worse);
+    double term = std::pow(0.5, static_cast<double>(n));
+    double tail = 0;
+    for (std::size_t i = 0; i <= k; ++i) {
+        tail += term;
+        term = term * static_cast<double>(n - i) / static_cast<double>(i + 1);
+    }
+    return std::min(1.0, 2.0 * tail);
+}
+
+// Case by case from `before` to `after` (lower is better), with the sign test's p.
+template <typename Rank>
+std::string paired_with_p(const std::vector<Rank>& before, const std::vector<Rank>& after) {
+    std::size_t better = 0;
+    std::size_t worse = 0;
+    for (std::size_t i = 0; i < before.size() && i < after.size(); ++i) {
+        better += after[i] < before[i] ? 1U : 0U;
+        worse += after[i] > before[i] ? 1U : 0U;
+    }
+    std::ostringstream out;
+    out << better << " better, " << before.size() - better - worse << " same, " << worse
+        << " worse (sign test p = " << std::setprecision(2) << sign_test_p(better, worse) << ")";
+    return out.str();
+}
 #endif
 
 // A report, not a check (the engine-2 plan, P3, 2026-12-07): does filling the scoring
@@ -1861,11 +1890,12 @@ double ordering_score(const PartCKey& key, const Ordering& ordering) {
            (ordering.hsqc_weight * key.hsqc[ordering.variant]);
 }
 
-// The worst-case rank of the true structure: its candidates are `truth` (indices into `keys`);
-// the one ordered last stands for it, and every other candidate ordered no later counts
-// ahead of it, the truth's other copies included.
-std::size_t worst_case_rank(const std::vector<PartCKey>& keys,
-                            const std::vector<std::size_t>& truth, const Ordering& ordering) {
+// The rank of the true structure: its candidates are `truth` (indices into `keys`); the one
+// ordered last stands for it. Every other candidate ordered before it counts ahead of it, and
+// each one tied with it (the truth's other copies included) counts a whole place, or half a
+// place when `mid` (a mid-rank).
+double part_c_rank(const std::vector<PartCKey>& keys, const std::vector<std::size_t>& truth,
+                   const Ordering& ordering, bool mid) {
     const auto key_of = [&](std::size_t i) {
         return std::pair{keys[i].tier, ordering_score(keys[i], ordering)};
     };
@@ -1873,11 +1903,32 @@ std::size_t worst_case_rank(const std::vector<PartCKey>& keys,
     for (const auto i : truth) {
         mine = key_of(i) > key_of(mine) ? i : mine;
     }
-    std::size_t rank = 1;
+    const auto me = key_of(mine);
+    double rank = 1;
     for (std::size_t i = 0; i < keys.size(); ++i) {
-        rank += i != mine && key_of(i) <= key_of(mine) ? 1U : 0U;
+        if (i == mine) {
+            continue;
+        }
+        const auto other = key_of(i);
+        if (other < me) {
+            rank += 1;
+        } else if (other == me) {
+            rank += mid ? 0.5 : 1.0;
+        }
     }
     return rank;
+}
+
+// The worst-case rank: every candidate ordered no later than the truth counts ahead of it.
+std::size_t worst_case_rank(const std::vector<PartCKey>& keys,
+                            const std::vector<std::size_t>& truth, const Ordering& ordering) {
+    return static_cast<std::size_t>(part_c_rank(keys, truth, ordering, false));
+}
+
+// The mid-rank, used by the re-analysis of C-H2 (docs/methods/p4_hsqc.md, Changes).
+double mid_rank(const std::vector<PartCKey>& keys, const std::vector<std::size_t>& truth,
+                const Ordering& ordering) {
+    return part_c_rank(keys, truth, ordering, true);
 }
 
 // Part C's orderings: the tier alone, 13C alone, the HSQC alone (B1, B2), and 13C plus
@@ -2054,13 +2105,15 @@ std::set<std::string, std::less<>> snapshot_formulas(const std::string& dir) {
     return formulas;
 }
 
-// One ranked case: its ranks under every part C ordering.
+// One ranked case: its worst-case ranks under every part C ordering, and the mid-ranks of the
+// C-H2 re-analysis (the tier alone, the HSQC alone with B1, with B2).
 struct CaseRanks {
     std::string id;
     bool tuning = false;
     std::string formula;
     std::size_t candidates = 0;
     std::vector<std::size_t> ranks;
+    std::array<double, 3> mid{};
 };
 
 // Ranks `one` among `candidates` (with their structures) under every ordering, or none when
@@ -2091,10 +2144,16 @@ std::optional<CaseRanks> rank_case(const HsqcCase& one, const std::vector<Candid
         .formula = one.formula,
         .candidates = keys.size(),
         .ranks = {},
+        .mid = {},
     };
     for (const auto& ordering : orderings) {
         ranked.ranks.push_back(worst_case_rank(keys, truth, ordering));
     }
+    ranked.mid = {
+        mid_rank(keys, truth, orderings[kTierAlone]),
+        mid_rank(keys, truth, orderings[kHsqcAlone]),
+        mid_rank(keys, truth, orderings[kHsqcAlone + 1]),
+    };
     return ranked;
 }
 
@@ -2191,16 +2250,32 @@ void write_case_ranks(const std::vector<CaseRanks>& cases, const std::vector<Ord
     for (const auto& ordering : orderings) {
         out << '\t' << ordering.name;
     }
-    out << '\n';
+    out << "\tmid-rank: carbon-fit tier alone\tmid-rank: HSQC alone, B1\tmid-rank: HSQC alone, "
+           "B2\n";
     for (const auto& one : cases) {
         out << one.id << '\t' << (one.tuning ? "tuning" : "held-out") << '\t' << one.formula << '\t'
             << one.candidates;
         for (const auto rank : one.ranks) {
             out << '\t' << rank;
         }
+        for (const auto rank : one.mid) {
+            out << '\t' << rank;
+        }
         out << '\n';
     }
     EXPECT_TRUE(out.good()) << path;
+}
+
+// The held-out (or tuning) cases' mid-ranks: 0 the tier alone, 1 the HSQC alone with B1, 2 B2.
+std::vector<double> mid_ranks_of(const std::vector<CaseRanks>& cases, bool tuning,
+                                 std::size_t which) {
+    std::vector<double> ranks;
+    for (const auto& one : cases) {
+        if (one.tuning == tuning) {
+            ranks.push_back(one.mid[which]);
+        }
+    }
+    return ranks;
 }
 
 void print_bmrb_results(const std::vector<CaseRanks>& ranked,
@@ -2224,6 +2299,10 @@ void print_bmrb_results(const std::vector<CaseRanks>& ranked,
               << "\n  C-H2, tier alone -> " << orderings[hsqc_alone].name << ": "
               << paired_change(ranks_under(ranked, false, kTierAlone),
                                ranks_under(ranked, false, hsqc_alone))
+              << "\n  C-H2 re-analysis, after the results were seen (mid-ranks), tier alone -> "
+              << orderings[hsqc_alone].name << ": "
+              << paired_with_p(mid_ranks_of(ranked, false, 0),
+                               mid_ranks_of(ranked, false, 1 + orderings[chosen].variant))
               << "\n";
 }
 
@@ -2266,8 +2345,15 @@ struct SecondarySkips {
     std::size_t seen_in_training = 0;
 };
 
+// One secondary record's worst-case ranks under the orderings given, and the C-H2
+// re-analysis's mid-ranks under the first (the tier alone) and third (the HSQC alone).
+struct SecondaryRanks {
+    std::vector<std::size_t> worst;
+    std::array<double, 2> mid{};
+};
+
 // The true structure's ranks in one P2b record under the given orderings, or none (counted).
-std::optional<std::vector<std::size_t>> rank_secondary(
+std::optional<SecondaryRanks> rank_secondary(
     const BenchmarkRecord& record,
     const std::map<long long, const arise::tools::ShiftRecord*>& protons,
     const std::array<Trained, 2>& carbon_tables, const std::array<Trained, 2>& proton_tables,
@@ -2308,11 +2394,12 @@ std::optional<std::vector<std::size_t>> rank_secondary(
     if (truth.empty()) {
         return std::nullopt;
     }
-    std::vector<std::size_t> ranks;
-    ranks.reserve(orderings.size());
+    SecondaryRanks ranks;
+    ranks.worst.reserve(orderings.size());
     for (const auto& ordering : orderings) {
-        ranks.push_back(worst_case_rank(keys, truth, ordering));
+        ranks.worst.push_back(worst_case_rank(keys, truth, ordering));
     }
+    ranks.mid = {mid_rank(keys, truth, orderings[0]), mid_rank(keys, truth, orderings[2])};
     return ranks;
 }
 
@@ -2343,11 +2430,15 @@ void run_secondary(const std::vector<Ordering>& orderings, std::size_t chosen, b
     };
     SecondarySkips skips;
     std::array<std::vector<std::size_t>, 4> ranks;
+    std::array<std::vector<double>, 2> mid;
     for (const auto& record : records) {
         const auto mine =
             rank_secondary(record, protons, carbon_tables, proton_tables, used, skips);
         for (std::size_t i = 0; mine && i < ranks.size(); ++i) {
-            ranks[i].push_back((*mine)[i]);
+            ranks[i].push_back(mine->worst[i]);
+        }
+        for (std::size_t i = 0; mine && i < mid.size(); ++i) {
+            mid[i].push_back(mine->mid[i]);
         }
     }
     std::cout << "[ part C, P2b rebuilt HSQC ] " << ranks[0].size() << " of " << records.size()
@@ -2363,7 +2454,8 @@ void run_secondary(const std::vector<Ordering>& orderings, std::size_t chosen, b
     }
     std::cout << "  13C alone -> " << used[3].name << ": " << paired_change(ranks[1], ranks[3])
               << "\n  tier alone -> " << used[2].name << ": " << paired_change(ranks[0], ranks[2])
-              << "\n";
+              << "\n  re-analysis, after the results were seen (mid-ranks), tier alone -> "
+              << used[2].name << ": " << paired_with_p(mid[0], mid[1]) << "\n";
 }
 
 std::size_t env_count(const char* name) {
@@ -2398,6 +2490,30 @@ TEST(CarbonFitReference, PartCRanksTheTruthWorstCaseAmongTies) {
 #endif
 }
 
+// The re-analysis of C-H2 (docs/methods/p4_hsqc.md, Changes, made after the results were
+// seen) uses mid-ranks: candidates tied with the truth share the middle place, counting half.
+TEST(CarbonFitReference, PartCMidRanksShareTiedPlaces) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the part C report runs natively";
+#else
+    const std::vector<PartCKey> keys = {
+        {.tier = 0, .carbon = 1.0, .hsqc = {4.0, 0.5}},
+        {.tier = 0, .carbon = 2.0, .hsqc = {1.0, 3.0}},
+        {.tier = 0, .carbon = 2.0, .hsqc = {2.0, 3.0}},
+        {.tier = 1, .carbon = 0.5, .hsqc = {0.0, 0.0}},
+    };
+    const auto orderings = part_c_orderings();
+    EXPECT_EQ(mid_rank(keys, {0}, orderings[kTierAlone]), 2.0);
+    EXPECT_EQ(mid_rank(keys, {3}, orderings[kTierAlone]), 4.0);
+    EXPECT_EQ(mid_rank(keys, {1}, orderings[kHsqcAlone + 1]), 2.5);  // B2: 0.5, 3, 3
+    EXPECT_EQ(mid_rank(keys, {1}, orderings[kCarbonAlone]), 2.5);
+    EXPECT_EQ(mid_rank(keys, {0}, orderings[kCarbonAlone]), 1.0);
+    EXPECT_EQ(mid_rank(keys, {1, 2}, orderings[kCarbonAlone]), 2.5);
+    // Worst-case ranks are unchanged: a tie counts a whole place.
+    EXPECT_EQ(worst_case_rank(keys, {1}, orderings[kHsqcAlone + 1]), 3U);
+#endif
+}
+
 // The tuning half chooses by median rank, then more ranked first, then B1 before B2, then the
 // smaller w; held-out cases never count.
 TEST(CarbonFitReference, PartCChoosesByMedianThenFirstThenB1ThenSmallerW) {
@@ -2417,6 +2533,7 @@ TEST(CarbonFitReference, PartCChoosesByMedianThenFirstThenB1ThenSmallerW) {
                 .formula = "",
                 .candidates = 10,
                 .ranks = std::vector<std::size_t>(kFirstCombined, 9),
+                .mid = {},
             };
             for (const auto& ranks : combined) {
                 one.ranks.push_back(ranks[c]);
@@ -2429,6 +2546,7 @@ TEST(CarbonFitReference, PartCChoosesByMedianThenFirstThenB1ThenSmallerW) {
             .formula = "",
             .candidates = 10,
             .ranks = std::vector<std::size_t>(kFirstCombined + 6, 1),
+            .mid = {},
         };
         held.ranks[kFirstCombined] = 100;
         cases.push_back(std::move(held));
@@ -2701,35 +2819,6 @@ double p5_rank(const std::vector<HmbcKey>& keys, const std::vector<std::size_t>&
         }
     }
     return rank;
-}
-
-// The two-sided exact sign test's p for `better` against `worse` (ties already dropped): twice
-// the binomial(n, 1/2) probability of a count no larger than the smaller one, at most 1.
-double sign_test_p(std::size_t better, std::size_t worse) {
-    const std::size_t n = better + worse;
-    const std::size_t k = std::min(better, worse);
-    double term = std::pow(0.5, static_cast<double>(n));
-    double tail = 0;
-    for (std::size_t i = 0; i <= k; ++i) {
-        tail += term;
-        term = term * static_cast<double>(n - i) / static_cast<double>(i + 1);
-    }
-    return std::min(1.0, 2.0 * tail);
-}
-
-// Case by case from `before` to `after` (lower is better), with the sign test's p.
-template <typename Rank>
-std::string paired_with_p(const std::vector<Rank>& before, const std::vector<Rank>& after) {
-    std::size_t better = 0;
-    std::size_t worse = 0;
-    for (std::size_t i = 0; i < before.size() && i < after.size(); ++i) {
-        better += after[i] < before[i] ? 1U : 0U;
-        worse += after[i] > before[i] ? 1U : 0U;
-    }
-    std::ostringstream out;
-    out << better << " better, " << before.size() - better - worse << " same, " << worse
-        << " worse (sign test p = " << std::setprecision(2) << sign_test_p(better, worse) << ")";
-    return out.str();
 }
 
 // Whether every coordinate lies inside io's shift windows (the method's reader-window rule).
