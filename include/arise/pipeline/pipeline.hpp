@@ -14,6 +14,7 @@
 #include "arise/io/peak_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/hmbc_score.hpp"
 #include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
@@ -54,6 +55,9 @@ struct SpectraText {
     /// The HSQC cross peaks (1H shift, 13C shift, optional intensity), when entered; used
     /// only by the rank overload that takes a 1H table.
     std::optional<SpectrumText> hsqc = std::nullopt;
+    /// The HMBC cross peaks (1H shift, 13C shift, optional intensity), when entered; used only
+    /// with an HSQC, by the rank overload that takes a 1H table.
+    std::optional<SpectrumText> hmbc = std::nullopt;
 };
 
 /// The PubChem address listing every compound with `formula` (io::pubchem_formula_search_url).
@@ -77,6 +81,11 @@ struct SpectraText {
 [[nodiscard]] core::Result<std::optional<std::vector<io::CorrelationPeak>>> read_hsqc(
     const SpectraText& spectra);
 
+/// The HMBC cross peaks (io::parse_hmbc_csv or io::parse_pasted_hmbc), or none when no HMBC
+/// was entered. Errors keep their code and name the spectrum: "HMBC spectrum: line 3: ...".
+[[nodiscard]] core::Result<std::optional<std::vector<io::CorrelationPeak>>> read_hmbc(
+    const SpectraText& spectra);
+
 /// How the HSQC score joins the 13C score: 13C score + kHsqcWeight x HSQC score, with
 /// hsqc_options(). Chosen on the BMRB tuning half in P4 part C (docs/results.md; method in
 /// docs/methods/p4_hsqc.md): w = 2, variant B2 (a per-sample 13C offset).
@@ -84,6 +93,15 @@ inline constexpr double kHsqcWeight = 2.0;
 
 /// predict::HsqcScoreOptions at their defaults, with fit_carbon_offset (variant B2).
 [[nodiscard]] predict::HsqcScoreOptions hsqc_options();
+
+/// How the HMBC score joins them: 13C + kHsqcWeight x HSQC + kHmbcWeight x HMBC, with
+/// hmbc_options(). Chosen in P5 part C (docs/results.md; method in docs/methods/p5_hmbc.md):
+/// the HMBC helped on both BMRB and nmrshiftdb2, and the method takes BMRB's choice, v = 0.5.
+inline constexpr double kHmbcWeight = 0.5;
+
+/// predict::HmbcScoreOptions with a four-bond cross peak costing half the cap (P5 part C's
+/// BMRB choice, lambda = 0.5).
+[[nodiscard]] predict::HmbcScoreOptions hmbc_options();
 
 /// The groups each spectrum suggests, from ARISE's built-in measured windows.
 struct Suggestions {
@@ -125,7 +143,12 @@ struct RankedCandidate {
     /// How well the candidate's predicted HSQC explains the cross peaks (predict::score_hsqc
     /// with hsqc_options()), when ranked with an HSQC and both tables; none otherwise.
     std::optional<predict::HsqcScore> hsqc;
-    /// prediction's score + kHsqcWeight x hsqc's score, when both exist: the ranking's key.
+    /// How well the candidate's bonds explain the HMBC cross peaks (predict::score_hmbc with
+    /// hmbc_options(), on the 13C and HSQC pairings above), when ranked with an HSQC, an HMBC
+    /// and both tables; none otherwise.
+    std::optional<predict::HmbcScore> hmbc;
+    /// prediction's score + kHsqcWeight x hsqc's score, when both exist, + kHmbcWeight x hmbc's
+    /// score when it has one (no counted cross peak adds nothing): the ranking's key.
     std::optional<double> combined;
 
     friend bool operator==(const RankedCandidate&, const RankedCandidate&) = default;
@@ -169,7 +192,10 @@ struct Ranking {
 /// also scored against it (predict::score_hsqc with both tables and hsqc_options()), and
 /// candidates are ordered by tier, then combined score (lower is better), then their cleaned
 /// order. Without an HSQC, the same ranking as the overload without `proton_table`.
-/// The same errors as rank, and the HSQC's (read_hsqc).
+/// When the spectra also hold an HMBC, its cross peaks are matched to the 13C and HSQC peaks
+/// (hmbc::find_partners) and each such candidate is scored by predict::score_hmbc on its own
+/// 13C and HSQC pairings; an HMBC without an HSQC is not used (nor read).
+/// The same errors as rank, and the HSQC's (read_hsqc) and HMBC's (read_hmbc).
 [[nodiscard]] core::Result<Ranking> rank(std::string_view formula, std::string_view pubchem_csv,
                                          const SpectraText& spectra,
                                          const filter::ConfirmedGroups& confirmed,

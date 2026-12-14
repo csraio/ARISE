@@ -101,7 +101,7 @@ Result<std::optional<SpectrumText>> optional_spectrum_of(const val& value,
 
 Result<SpectraText> spectra_of(const val& value) {
     if (!is_object(value)) {
-        return invalid("spectra must be {carbon, dept135, dept90, proton, hsqc}");
+        return invalid("spectra must be {carbon, dept135, dept90, proton, hsqc, hmbc}");
     }
     auto carbon = spectrum_of(value["carbon"], "spectra.carbon");
     if (!carbon.ok()) {
@@ -123,11 +123,16 @@ Result<SpectraText> spectra_of(const val& value) {
     if (!hsqc.ok()) {
         return std::move(hsqc).error();
     }
+    auto hmbc = optional_spectrum_of(value["hmbc"], "spectra.hmbc");
+    if (!hmbc.ok()) {
+        return std::move(hmbc).error();
+    }
     return SpectraText{.carbon = std::move(carbon).value(),
                        .dept135 = std::move(dept135).value(),
                        .dept90 = std::move(dept90).value(),
                        .proton = std::move(proton).value(),
-                       .hsqc = std::move(hsqc).value()};
+                       .hsqc = std::move(hsqc).value(),
+                       .hmbc = std::move(hmbc).value()};
 }
 
 // The groups named in the JavaScript array `value`.
@@ -224,6 +229,15 @@ std::string read_hsqc(const val& spectra) {
     }
     return json_of(arise::pipeline::read_hsqc(parsed.value()),
                    [](const auto& peaks) { return arise::pipeline::hsqc_json(peaks); });
+}
+
+std::string read_hmbc(const val& spectra) {
+    const auto parsed = spectra_of(spectra);
+    if (!parsed.ok()) {
+        return arise::pipeline::to_json(parsed.error());
+    }
+    return json_of(arise::pipeline::read_hmbc(parsed.value()),
+                   [](const auto& peaks) { return arise::pipeline::hmbc_json(peaks); });
 }
 
 // The confirmed groups from the JavaScript arrays `present`, `absent` and `likely` (groups
@@ -331,5 +345,6 @@ EMSCRIPTEN_BINDINGS(arise_engine) {
     emscripten::function("suggest", &suggest);
     emscripten::function("readProtons", &read_protons);
     emscripten::function("readHsqc", &read_hsqc);
+    emscripten::function("readHmbc", &read_hmbc);
     emscripten::function("rank", &rank);
 }

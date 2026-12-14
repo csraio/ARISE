@@ -4,6 +4,7 @@
 #include "arise/core/error.hpp"
 #include "arise/core/formula.hpp"
 #include "arise/filter/carbon_fit.hpp"
+#include "arise/hmbc/partners.hpp"
 #include "arise/io/carbon_csv.hpp"
 #include "arise/io/correlation_csv.hpp"
 #include "arise/io/pasted_peaks.hpp"
@@ -238,6 +239,26 @@ predict::HsqcScoreOptions hsqc_options() {
     return options;
 }
 
+core::Result<std::optional<std::vector<io::CorrelationPeak>>> read_hmbc(
+    const SpectraText& spectra) {
+    if (!spectra.hmbc.has_value()) {
+        return std::optional<std::vector<io::CorrelationPeak>>{};
+    }
+    auto peaks = spectra.hmbc->format == TextFormat::Csv
+                     ? io::parse_hmbc_csv(spectra.hmbc->text)
+                     : io::parse_pasted_hmbc(spectra.hmbc->text);
+    if (!peaks.ok()) {
+        return named("HMBC spectrum", std::move(peaks).error());
+    }
+    return std::optional{std::move(peaks).value()};
+}
+
+predict::HmbcScoreOptions hmbc_options() {
+    predict::HmbcScoreOptions options;
+    options.four_bond = 0.5;
+    return options;
+}
+
 core::Result<Suggestions> suggest(const SpectraText& spectra, filter::SuggestOptions options,
                                   filter::ProtonOptions proton_options) {
     const auto peaks = read_spectra(spectra);
@@ -326,16 +347,40 @@ core::Result<std::optional<std::vector<io::CorrelationPeak>>> hsqc_for(const Spe
     return read_hsqc(spectra);
 }
 
-// One candidate's scores: 13C, then HSQC when there are cross peaks. Both none when the
-// candidate was eliminated before its molecule was kept.
+// The HMBC cross peaks' partners a ranking uses: none without an HSQC in use or an HMBC.
+core::Result<std::optional<std::vector<hmbc::CrossPeakPartners>>> partners_for(
+    const SpectraText& spectra, const std::optional<std::vector<io::CorrelationPeak>>& hsqc,
+    const std::vector<nmr1d::CarbonAssignment>& peaks) {
+    if (!hsqc.has_value()) {
+        return std::optional<std::vector<hmbc::CrossPeakPartners>>{};
+    }
+    const auto hmbc = read_hmbc(spectra);
+    if (!hmbc.ok()) {
+        return hmbc.error();
+    }
+    if (!hmbc.value().has_value()) {
+        return std::optional<std::vector<hmbc::CrossPeakPartners>>{};
+    }
+    auto partners = hmbc::find_partners(*hmbc.value(), *hsqc, peaks);
+    if (!partners.ok()) {
+        return std::move(partners).error();
+    }
+    return std::optional{std::move(partners).value()};
+}
+
+// One candidate's scores: 13C, then HSQC when there are cross peaks, then HMBC when there are
+// HMBC cross peaks too. All none when the candidate was eliminated before its molecule was
+// kept.
 struct Scores {
     std::optional<predict::CarbonScore> carbon;
     std::optional<predict::HsqcScore> hsqc;
+    std::optional<predict::HmbcScore> hmbc;
 };
 
 core::Result<Scores> scores_of(const Assessed& assessed,
                                const std::vector<nmr1d::CarbonAssignment>& peaks,
                                const std::optional<std::vector<io::CorrelationPeak>>& hsqc,
+                               const std::optional<std::vector<hmbc::CrossPeakPartners>>& partners,
                                Tables tables) {
     Scores scores;
     if (tables.carbon == nullptr || !assessed.molecule.has_value() ||
@@ -358,18 +403,31 @@ core::Result<Scores> scores_of(const Assessed& assessed,
         }
         scores.hsqc = std::move(scored).value();
     }
+    if (scores.hsqc.has_value() && partners.has_value()) {
+        auto scored =
+            predict::score_hmbc(molecule, *scores.carbon, *scores.hsqc, *partners, hmbc_options());
+        if (!scored.ok()) {
+            return std::move(scored).error();
+        }
+        scores.hmbc = std::move(scored).value();
+    }
     return scores;
 }
 
-// The ranking key of `scores`: the combined score with an HSQC, else the 13C score.
+// The ranking key of `scores`: the combined score with an HSQC (and the HMBC's, when it has
+// one), else the 13C score.
 std::optional<double> key_of(const Scores& scores) {
     if (!scores.carbon.has_value()) {
         return std::nullopt;
     }
-    if (scores.hsqc.has_value()) {
-        return scores.carbon->score + (kHsqcWeight * scores.hsqc->score);
+    if (!scores.hsqc.has_value()) {
+        return scores.carbon->score;
     }
-    return scores.carbon->score;
+    double key = scores.carbon->score + (kHsqcWeight * scores.hsqc->score);
+    if (scores.hmbc.has_value() && scores.hmbc->score.has_value()) {
+        key += kHmbcWeight * *scores.hmbc->score;
+    }
+    return key;
 }
 
 core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubchem_csv,
@@ -388,6 +446,10 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
     if (!hsqc.ok()) {
         return hsqc.error();
     }
+    const auto partners = partners_for(spectra, hsqc.value(), peaks.value());
+    if (!partners.ok()) {
+        return partners.error();
+    }
     auto imported = io::import_pubchem_csv(pubchem_csv);
     if (!imported.ok()) {
         return std::move(imported).error();
@@ -405,7 +467,8 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
         if (!assessed.ok()) {
             return std::move(assessed).error();
         }
-        auto scored = scores_of(assessed.value(), peaks.value(), hsqc.value(), tables);
+        auto scored =
+            scores_of(assessed.value(), peaks.value(), hsqc.value(), partners.value(), tables);
         if (!scored.ok()) {
             return std::move(scored).error();
         }
@@ -440,6 +503,7 @@ core::Result<Ranking> rank_with(std::string_view formula, std::string_view pubch
             .notes = std::move(fit.notes),
             .prediction = std::move(scores[index].carbon),
             .hsqc = std::move(scores[index].hsqc),
+            .hmbc = std::move(scores[index].hmbc),
             .combined = combined,
         });
     }

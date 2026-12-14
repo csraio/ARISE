@@ -309,11 +309,11 @@ TEST(PipelineJson, Ranking) {
                   std::to_string(first.cid) + R"(,"smiles":")" + acetone + R"(","tier":")" +
                   active + R"(","reasons":[],"notes":["assumes 1 overlapping peak"],)" +
                   R"("assumed_overlaps":1,"environments_fewest":2,"environments_most":2,)" +
-                  R"("prediction":null,"hsqc":null,"combined":null},)" + R"({"cid":)" +
+                  R"("prediction":null,"hsqc":null,"hmbc":null,"combined":null},)" + R"({"cid":)" +
                   std::to_string(second.cid) + R"(,"smiles":")" + oxide + R"(","tier":")" +
                   eliminated + R"(","reasons":["no \"ketone\""],"notes":[],)" +
                   R"("assumed_overlaps":0,"environments_fewest":0,"environments_most":0,)" +
-                  R"("prediction":null,"hsqc":null,"combined":null}]})");
+                  R"("prediction":null,"hsqc":null,"hmbc":null,"combined":null}]})");
 }
 
 // A candidate scored by predicted 13C shifts (ADR 0004) carries its score and, per carbon
@@ -360,7 +360,7 @@ TEST(PipelineJson, RankedCandidateWithAPrediction) {
                   R"("overlaps":0,"groups":[{"atoms":[0,3],"predicted":30.85,"radius":4,)"
                   R"("peak":1,"cost":0.063,"overlap":false},{"atoms":[1],"predicted":null,)"
                   R"("radius":-1,"peak":0,"cost":1,"overlap":true}]},"hsqc":null,)"
-                  R"("combined":null}]})");
+                  R"("hmbc":null,"combined":null}]})");
 }
 
 // A candidate scored against an HSQC (P4) also carries the HSQC score, the 13C offset
@@ -409,18 +409,69 @@ TEST(PipelineJson, RankedCandidateWithAnHsqc) {
     scored.combined = 1.0;
     ranking.candidates = {scored};
     const std::string active{arise::filter::to_string(arise::filter::Tier::Active)};
-    EXPECT_EQ(to_json(ranking),
-              R"({"formula":"C3H6O","rows":0,"removed":[],"candidates":[{"cid":180,)"
-              R"("smiles":")" +
-                  scored.smiles + R"(","tier":")" + active +
-                  R"(","reasons":[],"notes":[],"assumed_overlaps":0,"environments_fewest":0,)"
-                  R"("environments_most":0,"prediction":{"score":0.5,"unexplained":0,)"
-                  R"("overlaps":0,"groups":[]},"hsqc":{"score":0.25,"unexplained":1,)"
-                  R"("overlaps":0,"carbon_offset":-1.5,"slots":[{"atoms":[0,3],)"
-                  R"("carbon":30.85,"proton":2.1,"carbon_radius":4,"proton_radius":3,)"
-                  R"("second":false,"peak":1,"cost":0.333,"overlap":false},{"atoms":[5],)"
-                  R"("carbon":null,"proton":null,"carbon_radius":-1,"proton_radius":-1,)"
-                  R"("second":true,"peak":0,"cost":1,"overlap":true}]},"combined":1}]})");
+    EXPECT_EQ(
+        to_json(ranking),
+        R"({"formula":"C3H6O","rows":0,"removed":[],"candidates":[{"cid":180,)"
+        R"("smiles":")" +
+            scored.smiles + R"(","tier":")" + active +
+            R"(","reasons":[],"notes":[],"assumed_overlaps":0,"environments_fewest":0,)"
+            R"("environments_most":0,"prediction":{"score":0.5,"unexplained":0,)"
+            R"("overlaps":0,"groups":[]},"hsqc":{"score":0.25,"unexplained":1,)"
+            R"("overlaps":0,"carbon_offset":-1.5,"slots":[{"atoms":[0,3],)"
+            R"("carbon":30.85,"proton":2.1,"carbon_radius":4,"proton_radius":3,)"
+            R"("second":false,"peak":1,"cost":0.333,"overlap":false},{"atoms":[5],)"
+            R"("carbon":null,"proton":null,"carbon_radius":-1,"proton_radius":-1,)"
+            R"("second":true,"peak":0,"cost":1,"overlap":true}]},"hmbc":null,"combined":1}]})");
+}
+
+TEST(PipelineJson, HmbcPeaksAreListedAsHsqcPeaksAre) {
+    const std::vector<arise::io::CorrelationPeak> peaks{
+        {
+            .proton = arise::core::Ppm{7.28},
+            .carbon = arise::core::Ppm{128.4},
+            .intensity = 0,
+        },
+    };
+    EXPECT_EQ(arise::pipeline::hmbc_json(peaks),
+              R"([{"proton":7.28,"carbon":128.4,"intensity":0}])");
+    EXPECT_EQ(arise::pipeline::hmbc_json(std::nullopt), "null");
+}
+
+// The HMBC score lists its counts and, per cross peak in the list's order, the verdict and
+// the bond count (null when unknown or without a path).
+TEST(PipelineJson, RankedCandidateWithAnHmbc) {
+    arise::pipeline::Ranking ranking;
+    ranking.formula = "C3H6O";
+    arise::pipeline::RankedCandidate scored;
+    scored.cid = 180;
+    scored.smiles = arise::test::compound_smiles("Acetone");
+    scored.verdict = {.tier = arise::filter::Tier::Active, .reasons = {}};
+    scored.hmbc = arise::predict::HmbcScore{
+        .score = 4.0,
+        .explained = 1,
+        .four_bond = 1,
+        .unexplained = 1,
+        .unknown = 1,
+        .peaks =
+            {
+                {.verdict = arise::predict::HmbcVerdict::Explained, .bonds = 3},
+                {.verdict = arise::predict::HmbcVerdict::FourBond, .bonds = 4},
+                {.verdict = arise::predict::HmbcVerdict::Unexplained, .bonds = 1},
+                {.verdict = arise::predict::HmbcVerdict::Unknown, .bonds = std::nullopt},
+            },
+    };
+    ranking.candidates = {scored};
+    const auto json = to_json(ranking);
+    EXPECT_NE(json.find(R"("hmbc":{"score":4,"explained":1,"four_bond":1,"unexplained":1,)"
+                        R"("unknown":1,"peaks":[{"verdict":"explained","bonds":3},)"
+                        R"({"verdict":"four-bond","bonds":4},{"verdict":"unexplained","bonds":1},)"
+                        R"({"verdict":"unknown","bonds":null}]},"combined":null})"),
+              std::string::npos)
+        << json;
+    // No counted cross peak: no score.
+    scored.hmbc->score = std::nullopt;
+    ranking.candidates = {scored};
+    EXPECT_NE(to_json(ranking).find(R"("hmbc":{"score":null,)"), std::string::npos);
 }
 
 TEST(PipelineJson, StructureListsAtomsAndBondsInSmilesOrder) {

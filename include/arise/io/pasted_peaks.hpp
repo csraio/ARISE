@@ -44,4 +44,9 @@ namespace arise::io {
 /// digit. At least one cross peak is required.
 [[nodiscard]] core::Result<std::vector<CorrelationPeak>> parse_pasted_hsqc(std::string_view text);
 
+/// HMBC cross peaks: laid out as parse_pasted_hsqc, with parse_hmbc_csv's limits (an intensity
+/// may be any finite value, zero included, since ARISE does not use its sign). At least one
+/// cross peak is required.
+[[nodiscard]] core::Result<std::vector<CorrelationPeak>> parse_pasted_hmbc(std::string_view text);
+
 }  // namespace arise::io

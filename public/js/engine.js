@@ -26,9 +26,9 @@ export function parseAnswer(text) {
 /**
  * Wraps an instantiated engine module (the object createAriseEngine resolves to).
  *
- * Spectra are {carbon, dept135, dept90, proton, hsqc}; each spectrum is {format: "csv" |
- * "pasted", text}, and dept135/dept90/proton/hsqc are null when not recorded. A pasted HSQC
- * has a 1H shift, then a 13C shift, then optionally an intensity on each line.
+ * Spectra are {carbon, dept135, dept90, proton, hsqc, hmbc}; each spectrum is {format: "csv" |
+ * "pasted", text}, and dept135/dept90/proton/hsqc/hmbc are null when not recorded. A pasted
+ * HSQC or HMBC has a 1H shift, then a 13C shift, then optionally an intensity on each line.
  */
 export function wrapEngine(module) {
   return {
@@ -59,6 +59,10 @@ export function wrapEngine(module) {
     readHsqc(spectra) {
       return parseAnswer(module.readHsqc(spectra));
     },
+    /** The HMBC cross peaks as read: [{proton, carbon, intensity}], or null without an HMBC. */
+    readHmbc(spectra) {
+      return parseAnswer(module.readHmbc(spectra));
+    },
     /** Group suggestions with their 13C and 1H evidence: [{group, evidence: [...]}]. */
     suggest(spectra, useDept) {
       return parseAnswer(module.suggest(spectra, useDept));
@@ -83,6 +87,9 @@ export function wrapEngine(module) {
      * predicted 13C shifts (its `prediction`); without one, `prediction` is null. With a
      * `protonTable` too and an HSQC in the spectra, each is also scored against the HSQC (its
      * `hsqc`), and candidates are ordered by tier, then `combined` (13C score + 2 x HSQC score).
+     * With an HMBC as well, each is also checked against the HMBC cross peaks (its `hmbc`: counts
+     * and, per cross peak, a verdict and bond count), and `combined` adds 0.5 x the HMBC score
+     * when it has one. An HMBC without an HSQC is not used.
      */
     rank({
       formula,

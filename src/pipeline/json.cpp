@@ -151,6 +151,35 @@ std::string hsqc(const std::optional<predict::HsqcScore>& h) {
            ",\"slots\":" + array(h->slots, slot) + "}";
 }
 
+std::string_view verdict_name(predict::HmbcVerdict verdict) {
+    switch (verdict) {
+        case predict::HmbcVerdict::Explained:
+            return "explained";
+        case predict::HmbcVerdict::FourBond:
+            return "four-bond";
+        case predict::HmbcVerdict::Unexplained:
+            return "unexplained";
+        case predict::HmbcVerdict::Unknown:
+            return "unknown";
+    }
+    return "unknown";
+}
+
+std::string hmbc_peak(const predict::HmbcPeakResult& p) {
+    return "{\"verdict\":" + json_string(verdict_name(p.verdict)) +
+           ",\"bonds\":" + (p.bonds ? number(*p.bonds) : std::string{"null"}) + "}";
+}
+
+std::string hmbc(const std::optional<predict::HmbcScore>& h) {
+    if (!h) {
+        return "null";
+    }
+    return "{\"score\":" + (h->score ? rate(*h->score) : std::string{"null"}) +
+           ",\"explained\":" + number(h->explained) + ",\"four_bond\":" + number(h->four_bond) +
+           ",\"unexplained\":" + number(h->unexplained) + ",\"unknown\":" + number(h->unknown) +
+           ",\"peaks\":" + array(h->peaks, hmbc_peak) + "}";
+}
+
 std::string candidate(const RankedCandidate& c) {
     return "{\"cid\":" + std::to_string(c.cid) + ",\"smiles\":" + json_string(c.smiles) +
            ",\"tier\":" + json_string(filter::to_string(c.verdict.tier)) +
@@ -159,6 +188,7 @@ std::string candidate(const RankedCandidate& c) {
            ",\"environments_fewest\":" + number(c.environments_fewest) +
            ",\"environments_most\":" + number(c.environments_most) +
            ",\"prediction\":" + prediction(c.prediction) + ",\"hsqc\":" + hsqc(c.hsqc) +
+           ",\"hmbc\":" + hmbc(c.hmbc) +
            ",\"combined\":" + (c.combined ? rate(*c.combined) : std::string{"null"}) + "}";
 }
 
@@ -285,6 +315,10 @@ std::string hsqc_json(const std::optional<std::vector<io::CorrelationPeak>>& pea
                ",\"intensity\":" + (p.intensity ? decimal(*p.intensity) : std::string{"null"}) +
                "}";
     });
+}
+
+std::string hmbc_json(const std::optional<std::vector<io::CorrelationPeak>>& peaks) {
+    return hsqc_json(peaks);
 }
 
 std::string to_json(const Ranking& ranking) {

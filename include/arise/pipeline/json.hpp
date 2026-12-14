@@ -68,16 +68,24 @@ namespace arise::pipeline {
 /// written, at most six decimals), or null when no HSQC was entered.
 [[nodiscard]] std::string hsqc_json(const std::optional<std::vector<io::CorrelationPeak>>& peaks);
 
+/// The HMBC cross peaks, written as hsqc_json writes HSQC cross peaks; null when no HMBC was
+/// entered.
+[[nodiscard]] std::string hmbc_json(const std::optional<std::vector<io::CorrelationPeak>>& peaks);
+
 /// {"formula":"C15H20O3","rows":13040,
 ///  "removed":[{"cid":7,"smiles":"...","reason":"mixture"}],
 ///  "candidates":[{"cid":1,"smiles":"...","tier":"active","reasons":[...],"notes":[...],
 ///   "assumed_overlaps":0,"environments_fewest":12,"environments_most":14,
-///   "prediction":null,"hsqc":null,"combined":null}]}
+///   "prediction":null,"hsqc":null,"hmbc":null,"combined":null}]}
 /// ("tier": "active", "back-burner" or "eliminated"; "reason" as io::to_string). With scores,
 /// "prediction" is {"score","unexplained","overlaps","groups":[{"atoms","predicted","radius",
 /// "peak","cost","overlap"}]}; "hsqc" is {"score","unexplained","overlaps","carbon_offset",
 /// "slots":[{"atoms","carbon","proton","carbon_radius","proton_radius","second","peak","cost",
-/// "overlap"}]}; "combined" is the ranking key (scores and costs with at most three decimals).
+/// "overlap"}]}; "hmbc" is {"score" (null without a counted cross peak),"explained","four_bond",
+/// "unexplained","unknown","peaks":[{"verdict" ("explained", "four-bond", "unexplained" or
+/// "unknown"),"bonds" (null when unknown or without a path)}]} with one entry per HMBC cross
+/// peak in its list's order; "combined" is the ranking key (scores and costs with at most three
+/// decimals).
 [[nodiscard]] std::string to_json(const Ranking& ranking);
 
 }  // namespace arise::pipeline

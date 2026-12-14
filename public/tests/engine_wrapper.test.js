@@ -36,6 +36,7 @@ test("wrapEngine passes every argument through in order", () => {
     rank: (...args) => (calls.push(["rank", args]), '{"candidates":[]}'),
     readProtons: (...args) => (calls.push(["readProtons", args]), "null"),
     readHsqc: (...args) => (calls.push(["readHsqc", args]), "null"),
+    readHmbc: (...args) => (calls.push(["readHmbc", args]), "null"),
     readStructure: (...args) => (calls.push(["readStructure", args]), '{"atoms":[],"bonds":[]}'),
   };
   const engine = wrapEngine(module);
@@ -58,6 +59,7 @@ test("wrapEngine passes every argument through in order", () => {
   );
   assert.equal(engine.readProtons(spectra), null);
   assert.equal(engine.readHsqc(spectra), null);
+  assert.equal(engine.readHmbc(spectra), null);
   assert.deepEqual(engine.readStructure("S"), { atoms: [], bonds: [] });
   assert.deepEqual(calls, [
     ["searchUrl", ["F"]],
@@ -67,6 +69,7 @@ test("wrapEngine passes every argument through in order", () => {
     ["rank", ["F", "csv", spectra, ["p"], ["a"], ["l"], true, null, null]],
     ["readProtons", [spectra]],
     ["readHsqc", [spectra]],
+    ["readHmbc", [spectra]],
     ["readStructure", ["S"]],
   ]);
 });
