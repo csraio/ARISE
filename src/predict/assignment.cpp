@@ -25,10 +25,10 @@ public:
     void add_row(std::size_t row) {
         row_of_[0] = row;
         least_.assign(columns_ + 1, kInfinity);
-        used_.assign(columns_ + 1, false);
+        used_.assign(columns_ + 1, 0);
         std::size_t column = 0;
         while (true) {
-            used_[column] = true;
+            used_[column] = 1;
             column = grow(column);
             if (row_of_[column] == 0) {
                 break;  // a free column: the tree reaches it
@@ -48,21 +48,21 @@ public:
     }
 
 private:
-    [[nodiscard]] double reduced(std::size_t row, std::size_t column) const {
-        return cost_[((row - 1) * columns_) + (column - 1)] - u_[row] - v_[column];
-    }
-
     // Relaxes every unused column from the row matched to `column`, moves the potentials by
     // the smallest slack, and returns the column that slack makes tight.
     std::size_t grow(std::size_t column) {
         const std::size_t current = row_of_[column];
+        // The reduced cost of (current, j) is costs[j - 1] - u - v_[j]; the row's place and
+        // potential are looked up once.
+        const auto costs = cost_.subspan((current - 1) * columns_, columns_);
+        const double u = u_[current];
         double delta = kInfinity;
         std::size_t next = 0;
         for (std::size_t j = 1; j <= columns_; ++j) {
-            if (used_[j]) {
+            if (used_[j] != 0) {
                 continue;
             }
-            const double slack = reduced(current, j);
+            const double slack = costs[j - 1] - u - v_[j];
             if (slack < least_[j]) {
                 least_[j] = slack;
                 way_[j] = column;
@@ -73,7 +73,7 @@ private:
             }
         }
         for (std::size_t j = 0; j <= columns_; ++j) {
-            if (used_[j]) {
+            if (used_[j] != 0) {
                 u_[row_of_[j]] += delta;
                 v_[j] -= delta;
             } else {
@@ -99,7 +99,8 @@ private:
     std::vector<std::size_t> row_of_;  // row matched to each column (0: none)
     std::vector<std::size_t> way_;
     std::vector<double> least_;
-    std::vector<bool> used_;
+    std::vector<unsigned char>
+        used_;  // whether each column is in the tree (bytes, not bits: faster)
 };
 
 }  // namespace

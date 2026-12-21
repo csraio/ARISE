@@ -81,7 +81,12 @@ CI's `benchmark (300 ms guard)` job runs it with `--budget-ms 300`, natively and
 so the speed gained cannot slip back (the chemist's decision, 2026-11-22; CI medians then:
 154 ms native, 201 ms wasm). It also runs `--score-budget-ms 300`, guarding the 0.3 s scoring
 budget of ADR 0004 (the chemist's decision, 2026-12-09; CI medians then: 134 ms native, 177 ms
-wasm, run 48241402457). The 100 ms goal is revisited once the web client exists.
+wasm, run 48241402457). That guard still covers only the 13C scoring: the full 13C + HSQC +
+HMBC time is over 0.3 s with 10,000 survivors, so it is reported, not guarded in CI, until HSQC
+and HMBC are scored only on the 13C top N (the chemist's decision, 2026-12-20;
+`docs/methods/benchmark_full_scoring.md`). `tests/golden/scoring_snapshot.tsv` (written by
+`arise_snapshot --scoring`) records every candidate's 13C, HSQC and HMBC results; speed work
+on the scores must leave it unchanged. The 100 ms goal is revisited once the web client exists.
 
 ## C++ conventions
 - C++20, no compiler extensions. Allowed: concepts, `std::span`, `<bit>`,

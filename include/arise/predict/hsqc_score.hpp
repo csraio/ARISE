@@ -113,4 +113,15 @@ struct HsqcScore {
                                                  const ShiftTable& proton_table,
                                                  const HsqcScoreOptions& options = {});
 
+/// score_hsqc with the candidate's predictions already made, one per atom: the 13C ones
+/// (predict_carbon_shifts on the 13C table with `options.carbon_predict`, as score_carbons
+/// makes them) and the 1H ones (on the 1H table with `options.proton_predict`). The same
+/// result as the overloads above. InvalidArgument also when either list does not have one
+/// prediction per atom.
+[[nodiscard]] core::Result<HsqcScore> score_hsqc(
+    const chem::Molecule& molecule, std::span<const std::size_t> most_classes,
+    std::span<const ShiftPrediction> carbon_predictions,
+    std::span<const ShiftPrediction> proton_predictions, std::span<const io::CorrelationPeak> peaks,
+    const HsqcScoreOptions& options = {});
+
 }  // namespace arise::predict

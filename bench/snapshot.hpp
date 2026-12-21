@@ -42,4 +42,34 @@ struct SearchResults {
 /// per candidate's result line.
 [[nodiscard]] std::string snapshot(const std::vector<SearchResults>& all);
 
+/// What the scoring snapshot scores with: the 13C and 1H tables and the benchmark case's
+/// derived HSQC and HMBC.
+struct ScoringInputs {
+    predict::ShiftTable carbon;
+    predict::ShiftTable proton;
+    DerivedCorrelations correlations;
+};
+
+/// The benchmark's scoring inputs: the 13C table (benchmark_table over `carbon_extract`),
+/// the 1H table (benchmark_table over `proton_extract`, the 1H extract's format) and the
+/// case record's correlations (derive_correlations), as arise_bench uses them by default.
+/// derive_correlations' errors.
+[[nodiscard]] core::Result<ScoringInputs> scoring_inputs(const BenchmarkCase& benchmark_case,
+                                                         std::string_view carbon_extract,
+                                                         std::string_view proton_extract);
+
+/// The provenance header of tests/golden/scoring_snapshot.tsv (comment lines).
+[[nodiscard]] std::string_view scoring_header();
+
+/// A double written exactly: its 64 IEEE-754 bits as 16 lowercase hex digits.
+[[nodiscard]] std::string exact(double value);
+
+/// One line per candidate of the benchmark case's search (`pubchem_csv`), per scenario
+/// (worst, typical, no-dept; "<formula> <scenario>" as each SearchResults' formula): its
+/// SMILES, then its 13C, HSQC and HMBC scores (score, prune, score_hsqc and score_hmbc, as
+/// arise_bench times them) written out in full, doubles exactly, "-" for a candidate not
+/// scored. ParseError if the search does not import; the stages' own errors otherwise.
+[[nodiscard]] core::Result<std::vector<SearchResults>> scoring_results(
+    std::string_view pubchem_csv, const BenchmarkCase& benchmark_case, const ScoringInputs& inputs);
+
 }  // namespace arise::bench

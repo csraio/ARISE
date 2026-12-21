@@ -109,6 +109,12 @@ inline constexpr std::array<std::string_view, @ARISE_EQUIVALENCE_SNAPSHOT_CHUNK_
     kEquivalenceSnapshotChunks{
 @ARISE_EQUIVALENCE_SNAPSHOT_CHUNKS@};
 
+// The scores the speed work on the HSQC and HMBC scores must not change (arise_snapshot
+// --scoring): one fingerprint per candidate of the benchmark case's search, per scenario.
+inline constexpr std::array<std::string_view, @ARISE_SCORING_SNAPSHOT_CHUNK_COUNT@>
+    kScoringSnapshotChunks{
+@ARISE_SCORING_SNAPSHOT_CHUNKS@};
+
 // The recorded PubChem formula searches (tests/data/pubchem_*.csv; PubChem data is in the
 // public domain), each preceded by a "## <formula>" line.
 inline constexpr std::array<std::string_view, @ARISE_PUBCHEM_SEARCHES_CHUNK_COUNT@>

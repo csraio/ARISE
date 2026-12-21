@@ -93,4 +93,13 @@ struct CarbonScore {
     std::span<const std::size_t> most_classes, std::span<const nmr1d::CarbonAssignment> peaks,
     const ShiftTable& table, const ScoreOptions& options = {});
 
+/// score_carbons with the candidate's carbon predictions already made
+/// (predict_carbon_shifts, one per atom, with `options.predict`), so a caller scoring the same
+/// candidate twice (13C and HSQC) predicts once. The same result as the overloads above.
+/// InvalidArgument also when `predictions` does not have one prediction per atom.
+[[nodiscard]] core::Result<CarbonScore> score_carbons(
+    const chem::Molecule& molecule, std::span<const std::size_t> most_classes,
+    std::span<const ShiftPrediction> predictions, std::span<const nmr1d::CarbonAssignment> peaks,
+    const ScoreOptions& options = {});
+
 }  // namespace arise::predict

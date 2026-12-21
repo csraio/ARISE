@@ -1,13 +1,13 @@
 #include "arise/predict/hmbc_score.hpp"
 
-#include "arise/chem/perception.hpp"
+#include "arise/chem/molecule.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <map>
-#include <set>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace arise::predict {
 namespace {
@@ -21,17 +21,18 @@ constexpr int kFewestExplained = 2;
 constexpr int kMostExplained = 3;
 constexpr int kFourBonds = 4;
 
-// Every atom of an item (group or slot) whose peak is one of `peaks`.
+// Every atom of an item (group or slot) whose peak is one of `peaks`, into `atoms` (cleared
+// first, its memory kept). An atom may appear twice; the bond count is a minimum, so that
+// does not matter.
 template <typename Item>
-std::set<std::size_t> atoms_on(const std::vector<Item>& items,
-                               const std::vector<std::size_t>& peaks) {
-    std::set<std::size_t> atoms;
+void atoms_on(const std::vector<Item>& items, const std::vector<std::size_t>& peaks,
+              std::vector<std::size_t>& atoms) {
+    atoms.clear();
     for (const auto& item : items) {
         if (std::find(peaks.begin(), peaks.end(), item.peak) != peaks.end()) {
-            atoms.insert(item.atoms.begin(), item.atoms.end());
+            atoms.insert(atoms.end(), item.atoms.begin(), item.atoms.end());
         }
     }
-    return atoms;
 }
 
 template <typename Item>
@@ -42,17 +43,24 @@ bool atoms_inside(const std::vector<Item>& items, std::size_t count) {
     });
 }
 
-// The bond distances from each proton-side atom, worked out once per call.
+// The bond distances from each proton-side atom (chem::bond_distances' breadth-first
+// search), worked out once per call into one flat atoms x atoms table.
 class Distances {
 public:
-    explicit Distances(const chem::Molecule& molecule) : molecule_{&molecule} {}
+    explicit Distances(const chem::Molecule& molecule)
+        : molecule_{&molecule},
+          count_{molecule.atoms().size()},
+          table_(count_ * count_, -1),
+          done_(count_, false) {
+        queue_.reserve(count_);
+    }
 
     // The smallest bond count (1 + path) between the two sides, or empty without a path.
-    std::optional<int> bonds(const std::set<std::size_t>& protons,
-                             const std::set<std::size_t>& carbons) {
+    std::optional<int> bonds(std::span<const std::size_t> protons,
+                             std::span<const std::size_t> carbons) {
         std::optional<int> best;
         for (const auto from : protons) {
-            const auto& row = row_of(from);
+            const auto row = row_of(from);
             for (const auto to : carbons) {
                 if (row[to] >= 0 && (!best || row[to] + 1 < *best)) {
                     best = row[to] + 1;
@@ -63,19 +71,31 @@ public:
     }
 
 private:
-    const std::vector<int>& row_of(std::size_t atom) {
-        auto found = rows_.find(atom);
-        if (found == rows_.end()) {
-            // The atom was checked to lie inside the molecule, so this cannot fail.
-            auto row = chem::bond_distances(*molecule_, atom);
-            found =
-                rows_.emplace(atom, row.ok() ? std::move(row).value() : std::vector<int>{}).first;
+    std::span<const int> row_of(std::size_t atom) {
+        const auto row = std::span<int>{table_}.subspan(atom * count_, count_);
+        if (!done_[atom]) {
+            done_[atom] = true;
+            queue_.assign(1, atom);
+            row[atom] = 0;
+            for (std::size_t next = 0; next < queue_.size(); ++next) {
+                const auto at = queue_[next];
+                for (const auto bond : molecule_->bonds_of(at)) {
+                    const auto neighbor = molecule_->neighbor(bond, at);
+                    if (row[neighbor] < 0) {
+                        row[neighbor] = row[at] + 1;
+                        queue_.push_back(neighbor);
+                    }
+                }
+            }
         }
-        return found->second;
+        return row;
     }
 
     const chem::Molecule* molecule_;
-    std::map<std::size_t, std::vector<int>> rows_;
+    std::size_t count_;
+    std::vector<int> table_;  // row-major: from, then to; -1 without a path (or not yet worked out)
+    std::vector<bool> done_;  // whether each row was worked out
+    std::vector<std::size_t> queue_;
 };
 
 HmbcVerdict verdict_of(std::optional<int> bonds) {
@@ -110,10 +130,12 @@ core::Result<HmbcScore> score_hmbc(const chem::Molecule& molecule, const CarbonS
     HmbcScore scored;
     scored.peaks.reserve(partners.size());
     Distances distances{molecule};
+    std::vector<std::size_t> protons;
+    std::vector<std::size_t> carbons;
     double total = 0;
     for (const auto& peak : partners) {
-        const auto protons = atoms_on(hsqc.slots, peak.hsqc);
-        const auto carbons = atoms_on(carbon.groups, peak.carbon);
+        atoms_on(hsqc.slots, peak.hsqc, protons);
+        atoms_on(carbon.groups, peak.carbon, carbons);
         if (protons.empty() || carbons.empty()) {
             ++scored.unknown;
             scored.peaks.push_back({.verdict = HmbcVerdict::Unknown, .bonds = std::nullopt});

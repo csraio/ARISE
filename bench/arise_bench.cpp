@@ -1,11 +1,14 @@
 // Development-only: times ARISE's cleaning and pruning of the benchmark case (plan 3d;
 // ADR 0002 target: 10,000 PubChem rows in under 100 ms, native and wasm), and the scoring of
-// every surviving candidate by predicted 13C shifts (ADR 0004 budget: 0.3 s), reported
-// apart from the pruning total. The data are compiled in, so the same program runs
-// natively and under Node.
-//   usage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y] [--table FILE]
-// Exits 1 when the slowest scenario's median pruning total exceeds X (--budget-ms) or its
-// median scoring time exceeds Y (--score-budget-ms); 2 on errors.
+// every surviving candidate (ADR 0004 budget: 0.3 s) by predicted 13C shifts, then against an
+// HSQC and an HMBC as the page scores them, reported apart from the pruning total. The HSQC
+// and HMBC are derived from ARISE (derive_correlations; docs/methods/benchmark_full_scoring.md).
+// The data are compiled in, so the same program runs natively and under Node.
+//   usage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y]
+//                      [--full-score-budget-ms Z] [--table FILE]
+// Exits 1 when the slowest scenario's median pruning total exceeds X (--budget-ms), its
+// median 13C scoring time exceeds Y (--score-budget-ms) or its median full scoring time
+// (13C + HSQC + HMBC) exceeds Z (--full-score-budget-ms); 2 on errors.
 #include "prune_pipeline.hpp"
 #include "reference_fixtures.hpp"
 
@@ -22,6 +25,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -44,6 +49,9 @@ struct Samples {
     std::array<std::vector<double>, kScenarios.size()> rank;
     std::array<std::vector<double>, kScenarios.size()> total;
     std::array<std::vector<double>, kScenarios.size()> score;
+    std::array<std::vector<double>, kScenarios.size()> hsqc;
+    std::array<std::vector<double>, kScenarios.size()> hmbc;
+    std::array<std::vector<double>, kScenarios.size()> full;  // score + hsqc + hmbc, per run
     std::array<std::size_t, kScenarios.size()> scored{};
     std::size_t rows = 0;
     std::size_t candidates = 0;
@@ -63,10 +71,60 @@ arise::core::Result<AllEvidence> all_evidence(const arise::bench::BenchmarkCase&
     return evidence;
 }
 
+// What the scoring stages score with: the 13C and 1H tables and the derived correlations.
+struct Scoring {
+    arise::predict::ShiftTable carbon;
+    arise::predict::ShiftTable proton;
+    arise::bench::DerivedCorrelations correlations;
+};
+
+// The scoring stages' times for one scenario, in milliseconds.
+struct ScoreTimes {
+    double carbon = 0;
+    double hsqc = 0;
+    double hmbc = 0;
+    std::size_t scored = 0;
+};
+
+// Times the three scoring stages for one scenario: 13C, then HSQC, then HMBC.
+arise::core::Result<ScoreTimes> score_once(
+    const arise::bench::Parsed& parsed, const std::vector<arise::filter::CarbonFit>& fits,
+    const std::vector<std::optional<arise::chem::Perception>>& perceptions,
+    const arise::bench::Evidence& evidence, const Scoring& scoring) {
+    ScoreTimes times;
+    auto start = Clock::now();
+    std::vector<std::vector<arise::predict::ShiftPrediction>> predictions;
+    const auto carbon = arise::bench::score(parsed.molecules, fits, perceptions, evidence.peaks,
+                                            scoring.carbon, predictions);
+    times.carbon = since(start);
+    if (!carbon) {
+        return carbon.error();
+    }
+    const auto& correlations = scoring.correlations;
+    start = Clock::now();
+    const auto hsqc = arise::bench::score_hsqc(parsed.molecules, fits, perceptions, predictions,
+                                               correlations.hsqc, scoring.proton);
+    times.hsqc = since(start);
+    if (!hsqc) {
+        return hsqc.error();
+    }
+    start = Clock::now();
+    const auto hmbc =
+        arise::bench::score_hmbc(parsed.molecules, carbon.value(), hsqc.value(), correlations.hmbc,
+                                 correlations.hsqc, evidence.peaks);
+    times.hmbc = since(start);
+    if (!hmbc) {
+        return hmbc.error();
+    }
+    times.scored =
+        static_cast<std::size_t>(std::count_if(carbon.value().begin(), carbon.value().end(),
+                                               [](const auto& one) { return one.has_value(); }));
+    return times;
+}
+
 // One run of every stage; samples are kept unless `warm_up`.
 std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evidence,
-                                    const arise::predict::ShiftTable& table, bool warm_up,
-                                    Samples& samples) {
+                                    const Scoring& scoring, bool warm_up, Samples& samples) {
     auto start = Clock::now();
     const auto imported = arise::bench::clean(csv);
     const double clean_ms = since(start);
@@ -96,21 +154,20 @@ std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evi
         if (order.size() != samples.candidates) {
             return "the ranking lost candidates";
         }
-        start = Clock::now();
-        const auto scores = arise::bench::score(parsed.molecules, fits.value(), perceptions,
-                                                evidence[s].peaks, table);
-        const double score_ms = since(start);
-        if (!scores) {
-            return scores.error().message;
+        const auto times = score_once(parsed, fits.value(), perceptions, evidence[s], scoring);
+        if (!times) {
+            return times.error().message;
         }
-        samples.scored[s] = static_cast<std::size_t>(
-            std::count_if(scores.value().begin(), scores.value().end(),
-                          [](const auto& one) { return one.has_value(); }));
+        samples.scored[s] = times.value().scored;
         if (!warm_up) {
+            const auto& t = times.value();
             samples.prune[s].push_back(prune_ms);
             samples.rank[s].push_back(rank_ms);
             samples.total[s].push_back(clean_ms + parse_ms + prune_ms + rank_ms);
-            samples.score[s].push_back(score_ms);
+            samples.score[s].push_back(t.carbon);
+            samples.hsqc[s].push_back(t.hsqc);
+            samples.hmbc[s].push_back(t.hmbc);
+            samples.full[s].push_back(t.carbon + t.hsqc + t.hmbc);
         }
     }
     return std::nullopt;
@@ -127,7 +184,8 @@ void print_row(std::string_view label, const std::vector<double>& samples) {
               << summary.value().median << std::setw(9) << summary.value().max << "\n";
 }
 
-void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, std::size_t runs) {
+void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, std::size_t runs,
+                  const arise::bench::DerivedCorrelations& correlations) {
     std::cout << "ARISE benchmark: " << c.formula << ", " << samples.rows << " PubChem rows, "
               << samples.candidates << " candidates; nmrshiftdb2 record " << c.record << "; "
               << runs << " runs after one warm-up\n"
@@ -141,11 +199,15 @@ void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, 
         print_row("rank " + name, samples.rank[s]);
         print_row("TOTAL " + name, samples.total[s]);
     }
-    std::cout << "  scoring by predicted 13C (apart from the total; candidates scored):\n";
+    std::cout << "  scoring (apart from the total; candidates scored), against "
+              << correlations.hsqc.size() << " HSQC and " << correlations.hmbc.size()
+              << " HMBC cross peaks derived from ARISE:\n";
     for (std::size_t s = 0; s < kScenarios.size(); ++s) {
-        print_row("score " + std::string{arise::bench::to_string(kScenarios[s])} + " (" +
-                      std::to_string(samples.scored[s]) + ")",
-                  samples.score[s]);
+        const std::string name{arise::bench::to_string(kScenarios[s])};
+        print_row("13C " + name + " (" + std::to_string(samples.scored[s]) + ")", samples.score[s]);
+        print_row("HSQC " + name, samples.hsqc[s]);
+        print_row("HMBC " + name, samples.hmbc[s]);
+        print_row("SCORING " + name, samples.full[s]);
     }
 }
 
@@ -193,6 +255,27 @@ arise::core::Result<arise::predict::ShiftTable> scoring_table(
     return arise::predict::ShiftTable::read(bytes);
 }
 
+// The scoring tables and the correlations derived for the benchmark case.
+arise::core::Result<Scoring> scoring_setup(const arise::bench::BenchmarkCase& c,
+                                           const std::optional<std::string>& table_path) {
+    auto carbon = scoring_table(table_path);
+    if (!carbon) {
+        return carbon.error();
+    }
+    auto proton =
+        arise::bench::benchmark_table(arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks));
+    const auto extract = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
+    auto correlations = arise::bench::derive_correlations(c.record, extract, proton);
+    if (!correlations) {
+        return correlations.error();
+    }
+    return Scoring{
+        .carbon = std::move(carbon).value(),
+        .proton = std::move(proton),
+        .correlations = std::move(correlations).value(),
+    };
+}
+
 int run(std::span<char*> raw) {
     std::vector<std::string_view> args;
     for (std::size_t i = 1; i < raw.size(); ++i) {
@@ -202,7 +285,7 @@ int run(std::span<char*> raw) {
     if (!options) {
         std::cerr << options.error().message
                   << "\nusage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y] "
-                     "[--table FILE]\n";
+                     "[--full-score-budget-ms Z] [--table FILE]\n";
         return kErrorExit;
     }
     const auto spectrum = arise::test::join_chunks(arise::test::kBenchmarkSpectrumChunks);
@@ -214,32 +297,37 @@ int run(std::span<char*> raw) {
         std::cerr << evidence.error().message << "\n";
         return kErrorExit;
     }
-    // The scoring table, built once from the compiled-in extract or read from --table
-    // (setup, not timed).
-    const auto table = scoring_table(options.value().table_path);
-    if (!table) {
-        std::cerr << table.error().message << "\n";
+    // Setup, not timed: the 13C table (built from the compiled-in extract, or read from
+    // --table), the 1H table (built from the compiled-in 1H extract) and the HSQC and HMBC.
+    const auto scoring = scoring_setup(benchmark_case.value(), options.value().table_path);
+    if (!scoring) {
+        std::cerr << scoring.error().message << "\n";
         return kErrorExit;
     }
     Samples samples;
     for (std::size_t r = 0; r <= options.value().runs; ++r) {  // run 0 warms up
-        if (const auto error = run_once(csv, evidence.value(), table.value(), r == 0, samples)) {
+        if (const auto error = run_once(csv, evidence.value(), scoring.value(), r == 0, samples)) {
             std::cerr << *error << "\n";
             return kErrorExit;
         }
     }
-    print_report(benchmark_case.value(), samples, options.value().runs);
-    const auto slowest_total = slowest_median(samples.total);
-    const auto slowest_score = slowest_median(samples.score);
-    if (!slowest_total || !slowest_score) {
-        std::cerr << (slowest_total ? slowest_score : slowest_total).error().message << "\n";
-        return kErrorExit;
+    print_report(benchmark_case.value(), samples, options.value().runs,
+                 scoring.value().correlations);
+    const auto& o = options.value();
+    int code = 0;
+    for (const auto& [what, per_scenario, budget] : {
+             std::tuple{"total", &samples.total, o.budget_ms},
+             std::tuple{"13C scoring time", &samples.score, o.score_budget_ms},
+             std::tuple{"full scoring time", &samples.full, o.full_score_budget_ms},
+         }) {
+        const auto slowest = slowest_median(*per_scenario);
+        if (!slowest) {
+            std::cerr << slowest.error().message << "\n";
+            return kErrorExit;
+        }
+        code = std::max(code, report_budget(what, slowest.value(), budget));
     }
-    const auto total_code =
-        report_budget("total", slowest_total.value(), options.value().budget_ms);
-    const auto score_code =
-        report_budget("scoring time", slowest_score.value(), options.value().score_budget_ms);
-    return std::max(total_code, score_code);
+    return code;
 }
 
 }  // namespace

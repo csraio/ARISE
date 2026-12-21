@@ -912,3 +912,58 @@ was re-measured for this step.
 the same way, with a note when no HSQC is entered. The ranking gains an "HMBC check" column: its
 verdict counts, and per cross peak the verdict and bond count. Saved results become version 5,
 which keeps the HMBC, and the CSV gains the HMBC score and counts.
+
+## Full scoring time: 13C, HSQC and HMBC on the benchmark case (2026-12-20)
+
+A timing trial: is scoring every surviving candidate against a 13C list, an HSQC and an HMBC,
+as the page ranks them, within ADR 0004's 0.3 s budget? Method, and why the HSQC and HMBC are
+derived from ARISE for now: `docs/methods/benchmark_full_scoring.md`.
+
+- **Data:** the pruning benchmark's case, nmrshiftdb2 record 2337 (C15H20O3; 9,989
+  candidates). It has no assigned 1H or HMBC, so the HSQC (10 cross peaks) and HMBC (50) are
+  derived from its assigned 13C shifts and ARISE's 1H table. They time the code but do not
+  judge ARISE.
+- **Command:** `build/release/bench/arise_bench --runs 5 --budget-ms 300 --score-budget-ms 300`
+  (release build; medians of 5 runs after one warm-up).
+- **Before the speed work, the chemist's Mac (native, median, worst scenario):** 13C 171 ms,
+  HSQC 705 ms, HMBC 254 ms, **full scoring 1,142 ms** (no-DEPT 1,106 ms; typical, 461
+  candidates, 53 ms).
+- **Speed work, every result unchanged.** The checks were the new scoring snapshot
+  (`tests/golden/scoring_snapshot.tsv`: all 29,967 13C, HSQC and HMBC results, to the bit) and
+  the equivalence snapshot. The changes:
+  - the HSQC step reuses the 13C predictions;
+  - the HMBC check keeps one flat table of bond distances per candidate;
+  - the pairing algorithm's inner loop has less overhead.
+- **After, the chemist's Mac:**
+
+  | Scenario | 13C | HSQC | HMBC | Full scoring |
+  |---|---|---|---|---|
+  | worst | 167 ms | 576 ms | 92 ms | **834 ms** |
+  | no-DEPT | 176 ms | 576 ms | 91 ms | **844 ms** |
+  | typical | 8 ms | 28 ms | 4 ms | **40 ms** |
+
+  Pruning totals stayed within 300 ms (slowest 242 ms).
+- **CI (GitHub Actions run 50721860474, `benchmark` job, ubuntu-24.04 x86_64, medians of 5
+  runs), after the speed work:**
+
+  | Scenario | Build | 13C | HSQC | HMBC | Full scoring |
+  |---|---|---|---|---|---|
+  | worst | native | 84 ms | 251 ms | 62 ms | **394 ms** |
+  | worst | wasm | 109 ms | 347 ms | 104 ms | **558 ms** |
+  | no-DEPT | native | 86 ms | 252 ms | 62 ms | **401 ms** |
+  | no-DEPT | wasm | 126 ms | 351 ms | 103 ms | **574 ms** |
+  | typical | native | 5 ms | 13 ms | 3 ms | **20 ms** |
+  | typical | wasm | 6 ms | 17 ms | 5 ms | **28 ms** |
+
+  Pruning totals: slowest 95 ms native, 117 ms wasm.
+- **Rejected:** a smaller but equivalent HSQC pairing table. The best total is the same, but
+  it breaks exact ties (which of two slots sharing a cross peak counts as the overlap)
+  differently. That moves variant B2's 13C offset, so HSQC scores changed. See the methods
+  file, "Changes".
+- **Result:** with all 9,989 candidates scored, the full scoring is over the 0.3 s budget:
+  about 1.3 times it natively and 1.9 times it in wasm on CI, 2.8 times on the chemist's Mac. With 461 candidates it is well inside it. Of the remaining time, about 70% is the
+  HSQC pairing (two optimal-matching runs per candidate, because of B2).
+- **Guard (the chemist's decision, 2026-12-20):** CI's benchmark job keeps guarding the 13C
+  scoring time (`--score-budget-ms 300`). `--full-score-budget-ms` guards the full time; CI
+  will use it once HSQC and HMBC are scored only on the 13C top N, which is planned next with
+  N chosen by measurement.

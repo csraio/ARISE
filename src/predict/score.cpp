@@ -35,7 +35,7 @@ double median_of(std::vector<double>& values) {
 // A candidate has few groups, so each atom's group is found by a scan.
 std::vector<Group> carbon_groups(const chem::Molecule& molecule,
                                  std::span<const std::size_t> classes,
-                                 const std::vector<ShiftPrediction>& predictions) {
+                                 std::span<const ShiftPrediction> predictions) {
     std::vector<Group> groups;
     for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
         if (molecule.atoms()[atom].element != chem::Element::C) {
@@ -186,15 +186,29 @@ core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
     if (const auto problem = check(peaks, options)) {
         return *problem;
     }
-    if (most_classes.size() != molecule.atoms().size()) {
+    return score_carbons(molecule, most_classes,
+                         predict_carbon_shifts(molecule, perception, table, options.predict), peaks,
+                         options);
+}
+
+core::Result<CarbonScore> score_carbons(const chem::Molecule& molecule,
+                                        std::span<const std::size_t> most_classes,
+                                        std::span<const ShiftPrediction> predictions,
+                                        std::span<const nmr1d::CarbonAssignment> peaks,
+                                        const ScoreOptions& options) {
+    if (const auto problem = check(peaks, options)) {
+        return *problem;
+    }
+    if (most_classes.size() != molecule.atoms().size() ||
+        predictions.size() != molecule.atoms().size()) {
         return core::Error{
             .code = core::ErrorCode::InvalidArgument,
-            .message = "score_carbons: the equivalence classes need one class per atom",
+            .message =
+                "score_carbons: the equivalence classes and predictions need one entry "
+                "per atom",
         };
     }
-    auto groups =
-        carbon_groups(molecule, most_classes,
-                      predict_carbon_shifts(molecule, perception, table, options.predict));
+    auto groups = carbon_groups(molecule, most_classes, predictions);
     const std::size_t p = peaks.size();
     const std::size_t g = groups.size();
     CarbonScore result;

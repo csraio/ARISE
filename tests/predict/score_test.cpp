@@ -178,6 +178,42 @@ TEST(ScoreCarbons, PrecomputedClassesAndPerceptionGiveTheSameScore) {
     }
 }
 
+// Given the predictions already made (the pipeline makes them once per candidate and shares
+// them with the HSQC score), scoring gives exactly what it gives when it predicts itself.
+TEST(ScoreCarbons, GivenPredictionsGiveTheSameScore) {
+    const auto toluene = named("Toluene");
+    const auto table = table_of(toluene);
+    for (const auto* name : {"Toluene", "P-Xylene", "Benzene", "Acetophenone", "Linalool"}) {
+        const auto m = named(name);
+        const arise::chem::Perception perception{m};
+        const auto classes = arise::chem::nmr_equivalence(m, perception).most;
+        const auto predictions = arise::predict::predict_carbon_shifts(m, perception, table);
+        for (const auto& peaks : {own_peaks(toluene), own_peaks(m)}) {
+            const auto computed = score_carbons(m, peaks, table);
+            const auto given = score_carbons(m, classes, predictions, peaks);
+            ASSERT_TRUE(computed && given) << name;
+            EXPECT_EQ(given.value(), computed.value()) << name;
+        }
+    }
+}
+
+TEST(ScoreCarbons, GivenPredictionsMustHaveOnePerAtom) {
+    const auto toluene = named("Toluene");
+    const arise::chem::Perception perception{toluene};
+    const auto classes = arise::chem::nmr_equivalence(toluene, perception).most;
+    auto predictions =
+        arise::predict::predict_carbon_shifts(toluene, perception, table_of(toluene));
+    predictions.pop_back();
+    const auto scored = score_carbons(toluene, classes, predictions, own_peaks(toluene));
+    ASSERT_FALSE(scored);
+    EXPECT_EQ(scored.error().code, arise::core::ErrorCode::InvalidArgument);
+    // The classes are checked as before.
+    auto short_classes = classes;
+    short_classes.pop_back();
+    const auto full = arise::predict::predict_carbon_shifts(toluene, perception, table_of(toluene));
+    EXPECT_FALSE(score_carbons(toluene, short_classes, full, own_peaks(toluene)));
+}
+
 TEST(ScoreCarbons, PrecomputedClassesMustHaveOneClassPerAtom) {
     const auto toluene = named("Toluene");
     auto classes = arise::chem::nmr_equivalence(toluene).most;
