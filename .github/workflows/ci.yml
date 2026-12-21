@@ -12,8 +12,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A push that changes only Markdown under docs/ that the build does not read (results.md
+  # entries, methods files), on top of a push CI already passed, skips the builds and tests:
+  # the code is the one already tested. scripts/ci_changes.sh holds the rule (the pre-commit
+  # gate's) and is tested by scripts/verify_ci_changes.sh. Every other run builds and tests.
+  changes:
+    name: what changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether to build and test
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # Empty unless this run is for a later push to the PR ("synchronize").
+          BEFORE: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          tested=no
+          if [ -n "$BEFORE" ]; then
+            conclusions=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$BEFORE&event=pull_request" \
+              --jq '.workflow_runs[].conclusion')
+            case " $(echo $conclusions) " in
+              *" success "*) tested=yes ;;
+            esac
+          fi
+          sh scripts/ci_changes.sh "$BEFORE" "$HEAD_SHA" "$tested" >>"$GITHUB_OUTPUT"
+
   build-test:
     name: ${{ matrix.os }} / ${{ matrix.preset }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     # Caps a hung or pathologically slow job; the slowest (x86 asan) takes ~12 min.
     timeout-minutes: 30
@@ -56,6 +96,8 @@ jobs:
 
   wasm:
     name: wasm (Emscripten + Node)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -85,6 +127,8 @@ jobs:
     # Node's built-in runner (public/tests). Also the only build of apps/wasm, compiled with
     # every warning as an error (clang-tidy cannot see Emscripten's headers).
     name: web (engine + Node tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -116,6 +160,8 @@ jobs:
     # CI medians were 154 ms native, 201 ms wasm). The goal stays 100 ms (CLAUDE.md),
     # to revisit once the web client exists.
     name: benchmark (300 ms guard)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -148,6 +194,8 @@ jobs:
 
   lint:
     name: format + clang-tidy
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -172,6 +220,8 @@ jobs:
 
   commit-gate:
     name: commit gate self-test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -182,3 +232,37 @@ jobs:
 
       - name: Verify the pre-commit gate
         run: sh scripts/verify_commit_gate.sh
+
+      - name: Verify the CI skip rule
+        run: sh scripts/verify_ci_changes.sh
+
+  # The one check branch protection requires. Skipped matrix jobs never report under their
+  # own names (a required "ubuntu-24.04 / dev" would wait forever), so this job always runs
+  # and passes only when the change check passed and every job passed, or was skipped
+  # because the change check found only documentation changed. The benchmark guard stays
+  # outside it, not required, as before; the arm64 legs of the build matrix are inside it.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [changes, build-test, wasm, web, lint, commit-gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check every job's result
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULTS: >-
+            ${{ needs.build-test.result }} ${{ needs.wasm.result }} ${{ needs.web.result }}
+            ${{ needs.lint.result }} ${{ needs.commit-gate.result }}
+        run: |
+          set -eu
+          echo "what changed: $CHANGES (build and test: $CODE); jobs: $RESULTS"
+          if [ "$CHANGES" != success ]; then
+            echo "the change check did not succeed"; exit 1
+          fi
+          for result in $RESULTS; do
+            if [ "$result" = success ]; then continue; fi
+            if [ "$result" = skipped ] && [ "$CODE" = false ]; then continue; fi
+            echo "a job ended '$result'"; exit 1
+          done

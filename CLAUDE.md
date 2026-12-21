@@ -167,6 +167,11 @@ on the scores must leave it unchanged. The 100 ms goal is revisited once the web
   (engine + Node tests), lint, the benchmark guard and the commit-gate self-test. No run on push to `main`: PRs must be up to date with
   `main` to merge, so the PR run already tested the merged tree. `main` only takes
   changes through green PRs.
+- A push that changes only Markdown under `docs/` the build does not read, on top of a push
+  whose CI run succeeded, skips the builds and tests (e.g. adding a CI run ID to
+  `docs/results.md`); no admin merge is needed. The rule is `scripts/ci_changes.sh`, tested by
+  `scripts/verify_ci_changes.sh` (also in CI). Branch protection requires the one job
+  "CI passed", which checks every other job (all but the benchmark guard).
 
 ## Safe experiments & shell hygiene
 Lessons from a real incident: a deliberately broken test was "reverted" with
