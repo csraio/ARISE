@@ -28,7 +28,7 @@ struct GroupPrediction {
 };
 
 GroupPrediction group_prediction(const std::vector<std::size_t>& atoms,
-                                 const std::vector<ShiftPrediction>& predictions) {
+                                 std::span<const ShiftPrediction> predictions) {
     std::vector<double> values;
     int radius = -1;
     for (const auto atom : atoms) {
@@ -48,8 +48,8 @@ GroupPrediction group_prediction(const std::vector<std::size_t>& atoms,
 // order of first atom) gives a first slot, and a group of CH2 carbons a second one.
 std::vector<HsqcSlot> predicted_slots(const chem::Molecule& molecule,
                                       std::span<const std::size_t> classes,
-                                      const std::vector<ShiftPrediction>& carbons,
-                                      const std::vector<ShiftPrediction>& protons) {
+                                      std::span<const ShiftPrediction> carbons,
+                                      std::span<const ShiftPrediction> protons) {
     std::vector<std::size_t> group_class;
     std::vector<std::vector<std::size_t>> group_atoms;
     for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
@@ -269,13 +269,29 @@ core::Result<HsqcScore> score_hsqc(const chem::Molecule& molecule,
     if (const auto problem = check(peaks, options)) {
         return *problem;
     }
-    if (most_classes.size() != molecule.atoms().size()) {
-        return invalid("the equivalence classes need one class per atom");
-    }
-    const auto predicted = predicted_slots(
+    return score_hsqc(
         molecule, most_classes,
         predict_carbon_shifts(molecule, perception, carbon_table, options.carbon_predict),
-        predict_carbon_shifts(molecule, perception, proton_table, options.proton_predict));
+        predict_carbon_shifts(molecule, perception, proton_table, options.proton_predict), peaks,
+        options);
+}
+
+core::Result<HsqcScore> score_hsqc(const chem::Molecule& molecule,
+                                   std::span<const std::size_t> most_classes,
+                                   std::span<const ShiftPrediction> carbon_predictions,
+                                   std::span<const ShiftPrediction> proton_predictions,
+                                   std::span<const io::CorrelationPeak> peaks,
+                                   const HsqcScoreOptions& options) {
+    if (const auto problem = check(peaks, options)) {
+        return *problem;
+    }
+    const std::size_t atoms = molecule.atoms().size();
+    if (most_classes.size() != atoms || carbon_predictions.size() != atoms ||
+        proton_predictions.size() != atoms) {
+        return invalid("the equivalence classes and predictions need one entry per atom");
+    }
+    const auto predicted =
+        predicted_slots(molecule, most_classes, carbon_predictions, proton_predictions);
     std::size_t groups = 0;
     for (const auto& slot : predicted) {
         groups += slot.second ? 0 : 1;

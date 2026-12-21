@@ -3,6 +3,7 @@
 #include "arise/chem/perception.hpp"
 #include "arise/core/error.hpp"
 #include "arise/io/number.hpp"
+#include "arise/pipeline/pipeline.hpp"
 #include "group_shifts.hpp"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <string>
 #include <utility>
 
 namespace arise::bench {
@@ -322,22 +324,33 @@ core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
     std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
     std::span<const std::optional<chem::Perception>> perceptions,
     std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table) {
+    std::vector<std::vector<predict::ShiftPrediction>> predictions;
+    return score(molecules, fits, perceptions, peaks, table, predictions);
+}
+
+core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table,
+    std::vector<std::vector<predict::ShiftPrediction>>& predictions) {
     if (fits.size() != molecules.size() || perceptions.size() != molecules.size()) {
         return core::Error{
             .code = core::ErrorCode::InvalidArgument,
             .message = "the scoring stage needs one fit and one perception per molecule",
         };
     }
+    predictions.assign(molecules.size(), {});
     std::vector<std::optional<predict::CarbonScore>> scores(molecules.size());
     for (std::size_t i = 0; i < molecules.size(); ++i) {
         if (fits[i].verdict.tier == filter::Tier::Eliminated) {
             continue;
         }
         const auto& kept = perceptions[i];
+        predictions[i] = kept ? predict::predict_carbon_shifts(molecules[i], *kept, table)
+                              : predict::predict_carbon_shifts(
+                                    molecules[i], chem::Perception{molecules[i]}, table);
         auto scored =
-            kept ? predict::score_carbons(molecules[i], *kept, fits[i].most_classes, peaks, table)
-                 : predict::score_carbons(molecules[i], chem::Perception{molecules[i]},
-                                          fits[i].most_classes, peaks, table);
+            predict::score_carbons(molecules[i], fits[i].most_classes, predictions[i], peaks);
         if (!scored) {
             return std::move(scored).error();
         }
@@ -348,6 +361,143 @@ core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
 
 std::vector<std::size_t> rank(std::span<const filter::CarbonFit> fits) {
     return filter::order_by_fit(fits);
+}
+
+namespace {
+
+// The record `record` of a shift extract, or none.
+std::optional<tools::ShiftRecord> find_record(std::string_view extract, long long record) {
+    for (auto& row : tools::parse_shift_extract(extract)) {
+        if (row.id == record) {
+            return std::move(row);
+        }
+    }
+    return std::nullopt;
+}
+
+// Adds `peak` to `peaks` unless an equal cross peak is there already.
+void add_once(std::vector<io::CorrelationPeak>& peaks, const io::CorrelationPeak& peak) {
+    if (std::find(peaks.begin(), peaks.end(), peak) == peaks.end()) {
+        peaks.push_back(peak);
+    }
+}
+
+}  // namespace
+
+core::Result<DerivedCorrelations> derive_correlations(long long record,
+                                                      std::string_view carbon_extract,
+                                                      const predict::ShiftTable& proton_table) {
+    const auto row = find_record(carbon_extract, record);
+    if (!row) {
+        return core::Error{
+            .code = core::ErrorCode::NotFound,
+            .message = "record " + std::to_string(record) + " is not in the 13C extract",
+        };
+    }
+    const auto molecule = chem::parse_smiles(row->smiles);
+    if (!molecule || molecule.value().atoms().size() != row->shifts.size()) {
+        return core::Error{
+            .code = core::ErrorCode::ParseError,
+            .message = "record " + std::to_string(record) +
+                       ": the structure does not read or does not match its shifts",
+        };
+    }
+    const auto& m = molecule.value();
+    const auto protons = predict::predict_carbon_shifts(m, proton_table);
+    DerivedCorrelations derived;
+    for (std::size_t a = 0; a < m.atoms().size(); ++a) {
+        const auto& carbon_a = row->shifts[a];
+        const auto& proton_a = protons[a].shift;
+        if (m.hydrogen_count(a) == 0 || !carbon_a || !proton_a) {
+            continue;
+        }
+        const auto proton = *proton_a;
+        add_once(derived.hsqc,
+                 {.proton = proton, .carbon = core::Ppm{*carbon_a}, .intensity = std::nullopt});
+        const auto distances = chem::bond_distances(m, a);
+        if (!distances) {
+            return distances.error();
+        }
+        for (std::size_t b = 0; b < m.atoms().size(); ++b) {
+            const int bonds = distances.value()[b];
+            const auto& carbon_b = row->shifts[b];
+            if (m.atoms()[b].element == chem::Element::C && carbon_b &&
+                (bonds == 1 || bonds == 2)) {
+                add_once(
+                    derived.hmbc,
+                    {.proton = proton, .carbon = core::Ppm{*carbon_b}, .intensity = std::nullopt});
+            }
+        }
+    }
+    if (derived.hsqc.empty() || derived.hmbc.empty()) {
+        return invalid("record " + std::to_string(record) +
+                       ": no HSQC or no HMBC cross peak could be derived");
+    }
+    return derived;
+}
+
+core::Result<std::vector<std::optional<predict::HsqcScore>>> score_hsqc(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const std::vector<predict::ShiftPrediction>> carbon_predictions,
+    std::span<const io::CorrelationPeak> hsqc, const predict::ShiftTable& proton_table) {
+    if (fits.size() != molecules.size() || perceptions.size() != molecules.size() ||
+        carbon_predictions.size() != molecules.size()) {
+        return invalid(
+            "the HSQC stage needs one fit, perception and 13C prediction list per "
+            "molecule");
+    }
+    const auto options = pipeline::hsqc_options();
+    std::vector<std::optional<predict::HsqcScore>> scores(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        if (carbon_predictions[i].empty()) {
+            continue;
+        }
+        const auto& kept = perceptions[i];
+        const auto protons =
+            kept ? predict::predict_carbon_shifts(molecules[i], *kept, proton_table,
+                                                  options.proton_predict)
+                 : predict::predict_carbon_shifts(molecules[i], chem::Perception{molecules[i]},
+                                                  proton_table, options.proton_predict);
+        auto scored = predict::score_hsqc(molecules[i], fits[i].most_classes, carbon_predictions[i],
+                                          protons, hsqc, options);
+        if (!scored) {
+            return std::move(scored).error();
+        }
+        scores[i] = std::move(scored).value();
+    }
+    return scores;
+}
+
+core::Result<std::vector<std::optional<predict::HmbcScore>>> score_hmbc(
+    std::span<const chem::Molecule> molecules,
+    std::span<const std::optional<predict::CarbonScore>> carbon_scores,
+    std::span<const std::optional<predict::HsqcScore>> hsqc_scores,
+    std::span<const io::CorrelationPeak> hmbc, std::span<const io::CorrelationPeak> hsqc,
+    std::span<const nmr1d::CarbonAssignment> peaks) {
+    if (carbon_scores.size() != molecules.size() || hsqc_scores.size() != molecules.size()) {
+        return invalid("the HMBC stage needs one 13C and one HSQC score per molecule");
+    }
+    const auto partners = hmbc::find_partners(hmbc, hsqc, peaks);
+    if (!partners) {
+        return partners.error();
+    }
+    const auto options = pipeline::hmbc_options();
+    std::vector<std::optional<predict::HmbcScore>> scores(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        const auto& carbon = carbon_scores[i];
+        const auto& hsqc_score = hsqc_scores[i];
+        if (!carbon || !hsqc_score) {
+            continue;
+        }
+        auto scored =
+            predict::score_hmbc(molecules[i], *carbon, *hsqc_score, partners.value(), options);
+        if (!scored) {
+            return std::move(scored).error();
+        }
+        scores[i] = std::move(scored).value();
+    }
+    return scores;
 }
 
 core::Result<Summary> summarize(std::vector<double> samples_ms) {
@@ -365,6 +515,24 @@ core::Result<Summary> summarize(std::vector<double> samples_ms) {
     return Summary{.min = samples_ms.front(), .median = median, .max = samples_ms.back()};
 }
 
+namespace {
+
+// The budget an option sets, or none for another option.
+std::optional<double>* budget_of(Options& options, std::string_view flag) {
+    if (flag == "--budget-ms") {
+        return &options.budget_ms;
+    }
+    if (flag == "--score-budget-ms") {
+        return &options.score_budget_ms;
+    }
+    if (flag == "--full-score-budget-ms") {
+        return &options.full_score_budget_ms;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 core::Result<Options> parse_options(std::span<const std::string_view> args) {
     Options options;
     for (std::size_t i = 0; i < args.size(); i += 2) {
@@ -379,14 +547,13 @@ core::Result<Options> parse_options(std::span<const std::string_view> args) {
                                std::string{value} + "'");
             }
             options.runs = static_cast<std::size_t>(*runs);
-        } else if (args[i] == "--budget-ms" || args[i] == "--score-budget-ms") {
+        } else if (auto* const target = budget_of(options, args[i])) {
             const auto budget = io::parse_decimal(value);
             if (!budget || !std::isfinite(budget.value()) || budget.value() <= 0) {
                 return invalid(std::string{args[i]} + " needs a positive number, got '" +
                                std::string{value} + "'");
             }
-            (args[i] == "--budget-ms" ? options.budget_ms : options.score_budget_ms) =
-                budget.value();
+            *target = budget.value();
         } else if (args[i] == "--table") {
             if (value.empty()) {
                 return invalid("--table needs a file name");

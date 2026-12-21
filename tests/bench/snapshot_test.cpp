@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -94,6 +95,84 @@ TEST(SnapshotBody, OneHeaderPerSearchAndOneFingerprintPerLine) {
               "## A1 2\n" + fingerprint("x") + "\n" + fingerprint("y") + "\n## B2 0\n");
 }
 
+TEST(SnapshotExact, WritesTheIeee754BitsInHex) {
+    // IEEE 754 binary64 encodings: +0, 1 (exponent 0x3ff), -2 (sign bit, exponent 0x400) and
+    // 0.1 (the nearest double, mantissa 0x999999999999a).
+    EXPECT_EQ(arise::bench::exact(0.0), "0000000000000000");
+    EXPECT_EQ(arise::bench::exact(1.0), "3ff0000000000000");
+    EXPECT_EQ(arise::bench::exact(-2.0), "c000000000000000");
+    EXPECT_EQ(arise::bench::exact(0.1), "3fb999999999999a");
+}
+
+// Scoring inputs small enough for a quick test: empty tables and one HSQC and one HMBC
+// cross peak (the HMBC stage checks the spectra before any candidate); only a scored
+// candidate would read them.
+arise::bench::ScoringInputs empty_inputs() {
+    const arise::io::CorrelationPeak peak{
+        .proton = arise::core::Ppm{1.0},
+        .carbon = arise::core::Ppm{20.0},
+        .intensity = {},
+    };
+    return {
+        .carbon = arise::bench::benchmark_table(""),
+        .proton = arise::bench::benchmark_table(""),
+        .correlations = {.hsqc = {peak}, .hmbc = {peak}},
+    };
+}
+
+// The scoring result lines that do not hold four fields, or that hold some of the three
+// scores but not all: every candidate gets all three (the inputs hold an HSQC and an HMBC)
+// or, eliminated, none.
+std::vector<std::string> malformed(const std::vector<std::string>& lines) {
+    std::vector<std::string> bad;
+    std::copy_if(lines.begin(), lines.end(), std::back_inserter(bad), [](const auto& line) {
+        const bool unscored = line.ends_with("\t-\t-\t-");
+        return std::count(line.begin(), line.end(), '\t') != 3 ||
+               unscored != (line.find("\t-\t") != std::string::npos);
+    });
+    return bad;
+}
+
+// The C4H8O2 search's scoring results, scored with the benchmark case's evidence (so many
+// candidates are eliminated) and empty_inputs.
+std::vector<arise::bench::SearchResults> small_scoring() {
+    auto results = arise::bench::scoring_results(arise::test::kPubChemC4H8O2, benchmark_case(),
+                                                 empty_inputs());
+    EXPECT_TRUE(results);
+    return results ? std::move(results).value() : std::vector<arise::bench::SearchResults>{};
+}
+
+TEST(SnapshotScoring, OneResultPerScenarioNamedByFormulaAndScenario) {
+    const auto results = small_scoring();
+    ASSERT_EQ(results.size(), 3U);
+    const auto formula = benchmark_case().formula;
+    EXPECT_EQ(results[0].formula, formula + " worst");
+    EXPECT_EQ(results[1].formula, formula + " typical");
+    EXPECT_EQ(results[2].formula, formula + " no-dept");
+}
+
+TEST(SnapshotScoring, OneLinePerCandidateAndScenarioWithFourFields) {
+    const auto imported = arise::bench::clean(arise::test::kPubChemC4H8O2);
+    ASSERT_TRUE(imported);
+    const auto candidates = arise::bench::parse(imported.value()).molecules.size();
+    const auto results = small_scoring();
+    ASSERT_EQ(results.size(), 3U);
+    std::size_t scored = 0;
+    for (const auto& scenario : results) {
+        EXPECT_EQ(scenario.lines.size(), candidates);
+        EXPECT_EQ(malformed(scenario.lines), std::vector<std::string>{});
+        scored += static_cast<std::size_t>(
+            std::count_if(scenario.lines.begin(), scenario.lines.end(),
+                          [](const auto& line) { return !line.ends_with("\t-\t-\t-"); }));
+    }
+    EXPECT_GT(scored, 0U);  // so the score fields are written somewhere
+}
+
+TEST(SnapshotScoring, RejectsAnUnreadableSearch) {
+    EXPECT_FALSE(
+        arise::bench::scoring_results("not a PubChem CSV\n", benchmark_case(), empty_inputs()));
+}
+
 #ifndef __EMSCRIPTEN__
 // The first candidate whose fingerprint differs from the committed snapshot's, with its
 // recomputed result line; empty when all match.
@@ -131,6 +210,28 @@ TEST(BenchmarkReference, ResultsMatchTheEquivalenceSnapshot) {
     const auto committed = arise::test::join_chunks(arise::test::kEquivalenceSnapshotChunks);
     EXPECT_TRUE(committed.starts_with(arise::bench::snapshot_header()))
         << "the snapshot's header changed; regenerate on purpose with bench/arise_snapshot";
+    EXPECT_EQ(first_difference(results.value(), committed), "");
+#endif
+}
+
+TEST(BenchmarkReference, ScoresMatchTheScoringSnapshot) {
+    // tests/golden/scoring_snapshot.tsv, written by bench/arise_snapshot --scoring before the
+    // speed work on the HSQC and HMBC scores: every candidate's 13C, HSQC and HMBC results,
+    // doubles to the last bit, must stay exactly the same.
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "scores 20,000 candidates; far slower under wasm checks";
+#else
+    const auto inputs = arise::bench::scoring_inputs(
+        benchmark_case(), arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks),
+        arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks));
+    ASSERT_TRUE(inputs);
+    const auto results = arise::bench::scoring_results(
+        arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks), benchmark_case(),
+        inputs.value());
+    ASSERT_TRUE(results);
+    const auto committed = arise::test::join_chunks(arise::test::kScoringSnapshotChunks);
+    EXPECT_TRUE(committed.starts_with(arise::bench::scoring_header()))
+        << "the snapshot's header changed; regenerate on purpose with arise_snapshot --scoring";
     EXPECT_EQ(first_difference(results.value(), committed), "");
 #endif
 }

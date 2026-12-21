@@ -14,10 +14,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -285,6 +287,64 @@ TEST(ScoreHsqc, PrecomputedClassesAndPerceptionGiveTheSameScore) {
     const std::vector<std::size_t> short_classes(toluene.atoms().size() - 1, 0);
     EXPECT_FALSE(score_hsqc(toluene, perception, short_classes, peaks, carbon_table(toluene),
                             proton_table(toluene)));
+}
+
+// Expects score_hsqc given `m`'s 13C and 1H predictions to give exactly the score it gives when
+// it predicts them itself.
+void expect_given_equals_computed(const arise::chem::Molecule& m, const char* name,
+                                  const arise::predict::ShiftTable& carbons,
+                                  const arise::predict::ShiftTable& protons,
+                                  const std::vector<arise::io::CorrelationPeak>& peaks,
+                                  const HsqcScoreOptions& options) {
+    const arise::chem::Perception perception{m};
+    const auto classes = arise::chem::nmr_equivalence(m, perception).most;
+    const auto carbon = arise::predict::predict_carbon_shifts(m, perception, carbons);
+    const auto proton = arise::predict::predict_carbon_shifts(m, perception, protons);
+    const auto computed = score_hsqc(m, peaks, carbons, protons, options);
+    const auto given = score_hsqc(m, classes, carbon, proton, peaks, options);
+    ASSERT_TRUE(computed && given) << name;
+    EXPECT_EQ(given.value(), computed.value()) << name;
+}
+
+// Given the 13C and 1H predictions already made (the 13C ones shared with the 13C score),
+// the HSQC score is exactly the one it gives when it predicts itself, with or without the
+// fitted 13C offset.
+TEST(ScoreHsqc, GivenPredictionsGiveTheSameScore) {
+    const auto toluene = named("Toluene");
+    const auto carbons = carbon_table(toluene);
+    const auto protons = proton_table(toluene);
+    const HsqcScoreOptions plain;
+    HsqcScoreOptions fitted;
+    fitted.fit_carbon_offset = true;
+    const std::array options{plain, fitted};
+    for (const auto* name : {"Toluene", "P-Xylene", "Acetophenone", "Linalool"}) {
+        const auto m = named(name);
+        for (const auto& option : options) {
+            expect_given_equals_computed(m, name, carbons, protons, own_peaks(toluene), option);
+            expect_given_equals_computed(m, name, carbons, protons, own_peaks(m), option);
+        }
+    }
+}
+
+TEST(ScoreHsqc, GivenPredictionsMustHaveOnePerAtom) {
+    const auto toluene = named("Toluene");
+    const arise::chem::Perception perception{toluene};
+    const auto classes = arise::chem::nmr_equivalence(toluene, perception).most;
+    const auto carbon =
+        arise::predict::predict_carbon_shifts(toluene, perception, carbon_table(toluene));
+    const auto proton =
+        arise::predict::predict_carbon_shifts(toluene, perception, proton_table(toluene));
+    const auto peaks = own_peaks(toluene);
+    const auto shorter = [](const auto& v) { return std::span{v}.first(v.size() - 1); };
+    for (const auto& result : {
+             score_hsqc(toluene, classes, shorter(carbon), proton, peaks),
+             score_hsqc(toluene, classes, carbon, shorter(proton), peaks),
+             score_hsqc(toluene, shorter(classes), carbon, proton, peaks),
+         }) {
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, arise::core::ErrorCode::InvalidArgument);
+    }
+    EXPECT_FALSE(score_hsqc(toluene, classes, carbon, proton, {}));
 }
 
 TEST(ScoreHsqc, RejectsBadInput) {

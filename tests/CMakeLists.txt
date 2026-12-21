@@ -129,6 +129,8 @@ if(NOT CMAKE_MATCH_1)
 endif()
 arise_embed_chunks("${CMAKE_CURRENT_SOURCE_DIR}/golden/equivalence_snapshot.tsv"
                    ARISE_EQUIVALENCE_SNAPSHOT_CHUNKS ARISE_EQUIVALENCE_SNAPSHOT_CHUNK_COUNT)
+arise_embed_chunks("${CMAKE_CURRENT_SOURCE_DIR}/golden/scoring_snapshot.tsv"
+                   ARISE_SCORING_SNAPSHOT_CHUNKS ARISE_SCORING_SNAPSHOT_CHUNK_COUNT)
 arise_embed_chunks("${ARISE_REFERENCE_DIR}/benchmark_spectrum.tsv"
                    ARISE_BENCHMARK_SPECTRUM_CHUNKS ARISE_BENCHMARK_SPECTRUM_CHUNK_COUNT)
 arise_embed_chunks("${CMAKE_CURRENT_SOURCE_DIR}/data/pubchem_${CMAKE_MATCH_1}.csv"

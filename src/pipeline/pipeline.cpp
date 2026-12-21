@@ -389,15 +389,23 @@ core::Result<Scores> scores_of(const Assessed& assessed,
     }
     const auto& molecule = *assessed.molecule;
     const auto& perception = *assessed.perception;
-    auto carbon = predict::score_carbons(molecule, perception, assessed.fit.most_classes, peaks,
-                                         *tables.carbon);
+    // The 13C predictions are made once and shared by the 13C and HSQC scores (both use the
+    // default prediction options).
+    const auto carbon_predictions =
+        predict::predict_carbon_shifts(molecule, perception, *tables.carbon);
+    const auto& classes = assessed.fit.most_classes;
+    auto carbon = predict::score_carbons(molecule, classes, carbon_predictions, peaks);
     if (!carbon.ok()) {
         return std::move(carbon).error();
     }
     scores.carbon = std::move(carbon).value();
     if (hsqc.has_value()) {
-        auto scored = predict::score_hsqc(molecule, perception, assessed.fit.most_classes, *hsqc,
-                                          *tables.carbon, *tables.proton, hsqc_options());
+        const auto options = hsqc_options();
+        auto scored =
+            predict::score_hsqc(molecule, classes, carbon_predictions,
+                                predict::predict_carbon_shifts(molecule, perception, *tables.proton,
+                                                               options.proton_predict),
+                                *hsqc, options);
         if (!scored.ok()) {
             return std::move(scored).error();
         }

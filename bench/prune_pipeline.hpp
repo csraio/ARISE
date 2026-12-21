@@ -7,8 +7,12 @@
 #include "arise/filter/exchangeable.hpp"
 #include "arise/filter/groups.hpp"
 #include "arise/filter/hybridization.hpp"
+#include "arise/hmbc/partners.hpp"
+#include "arise/io/correlation_csv.hpp"
 #include "arise/io/pubchem.hpp"
 #include "arise/nmr1d/dept.hpp"
+#include "arise/predict/hmbc_score.hpp"
+#include "arise/predict/hsqc_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
 
@@ -109,6 +113,61 @@ struct Parsed {
     std::span<const std::optional<chem::Perception>> perceptions,
     std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table);
 
+/// score, also leaving in `predictions` each scored candidate's 13C predictions, which the
+/// HSQC stage reuses (as pipeline::rank does); an empty list for a candidate not scored.
+[[nodiscard]] core::Result<std::vector<std::optional<predict::CarbonScore>>> score(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const nmr1d::CarbonAssignment> peaks, const predict::ShiftTable& table,
+    std::vector<std::vector<predict::ShiftPrediction>>& predictions);
+
+/// An HSQC and an HMBC for timing the correlation scores, derived from ARISE itself because
+/// the benchmark's record has neither in nmrshiftdb2 (a trial, the chemist's decision
+/// 2026-12-20; docs/methods/benchmark_full_scoring.md). They are inputs to time, not data.
+struct DerivedCorrelations {
+    std::vector<io::CorrelationPeak> hsqc;
+    std::vector<io::CorrelationPeak> hmbc;
+};
+
+/// The correlations of nmrshiftdb2 record `record`, read from `carbon_extract` (the 13C
+/// extract's format: its structure and each atom's assigned 13C shift). A carbon takes part
+/// when it carries hydrogens, has an assigned 13C shift and `proton_table` predicts the 1H
+/// shift on it (predict_carbon_shifts with default options):
+/// - HSQC: one cross peak per such carbon, (its predicted 1H, its assigned 13C);
+/// - HMBC: for each such carbon `a` and each carbon `b` with an assigned 13C shift one or
+///   two bonds from `a` (so two or three bonds from a's hydrogens), the cross peak
+///   (a's predicted 1H, b's assigned 13C).
+/// Both are in atom order (`a`, then `b`), without intensities; a cross peak equal to an
+/// earlier one (equivalent atoms) is kept once. NotFound when the record is not in the
+/// extract; ParseError when its structure does not read or its shifts do not match its
+/// atoms; InvalidArgument when no HSQC or no HMBC cross peak results.
+[[nodiscard]] core::Result<DerivedCorrelations> derive_correlations(
+    long long record, std::string_view carbon_extract, const predict::ShiftTable& proton_table);
+
+/// Stage 6 (P4): predict::score_hsqc with pipeline::hsqc_options() on every candidate stage 5
+/// scored (a non-empty list in `carbon_predictions`), reusing its 13C predictions, the fit's
+/// classes and the kept perception (worked out afresh where none was kept) and predicting 1H
+/// on `proton_table`, as pipeline::rank does; none for the others. InvalidArgument when
+/// `fits`, `perceptions` or `carbon_predictions` does not hold one entry per molecule;
+/// score_hsqc's own errors otherwise.
+[[nodiscard]] core::Result<std::vector<std::optional<predict::HsqcScore>>> score_hsqc(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const std::vector<predict::ShiftPrediction>> carbon_predictions,
+    std::span<const io::CorrelationPeak> hsqc, const predict::ShiftTable& proton_table);
+
+/// Stage 7 (P5): hmbc::find_partners once for the spectra, then predict::score_hmbc with
+/// pipeline::hmbc_options() on every candidate with a 13C and an HSQC score, as
+/// pipeline::rank does; none for the others. InvalidArgument when `molecules`,
+/// `carbon_scores` and `hsqc_scores` differ in length; find_partners' and score_hmbc's own
+/// errors otherwise.
+[[nodiscard]] core::Result<std::vector<std::optional<predict::HmbcScore>>> score_hmbc(
+    std::span<const chem::Molecule> molecules,
+    std::span<const std::optional<predict::CarbonScore>> carbon_scores,
+    std::span<const std::optional<predict::HsqcScore>> hsqc_scores,
+    std::span<const io::CorrelationPeak> hmbc, std::span<const io::CorrelationPeak> hsqc,
+    std::span<const nmr1d::CarbonAssignment> peaks);
+
 /// Timing statistics of repeated runs, in milliseconds.
 struct Summary {
     double min = 0;
@@ -121,13 +180,16 @@ struct Summary {
 
 /// arise_bench's options: "--runs N" (N >= 1, default 15), "--budget-ms X" (X > 0; none by
 /// default; for the slowest scenario's median pruning total), "--score-budget-ms X" (X > 0;
-/// none by default; for the slowest scenario's median scoring time) and "--table FILE" (a
+/// none by default; for the slowest scenario's median 13C scoring time),
+/// "--full-score-budget-ms X" (X > 0; none by default; for the slowest scenario's median full
+/// scoring time: 13C, HSQC and HMBC together) and "--table FILE" (a
 /// predict::ShiftTable file to score with instead of the one built from the compiled-in extract,
 /// such as the shipped table; read natively only). InvalidArgument for anything else.
 struct Options {
     std::size_t runs = 15;
     std::optional<double> budget_ms;
     std::optional<double> score_budget_ms;
+    std::optional<double> full_score_budget_ms;
     std::optional<std::string> table_path;
 };
 [[nodiscard]] core::Result<Options> parse_options(std::span<const std::string_view> args);
