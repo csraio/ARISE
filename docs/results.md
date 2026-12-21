@@ -943,12 +943,25 @@ derived from ARISE for now: `docs/methods/benchmark_full_scoring.md`.
   | typical | 8 ms | 28 ms | 4 ms | **40 ms** |
 
   Pruning totals stayed within 300 ms (slowest 242 ms).
+- **CI (GitHub Actions run 50721860474, `benchmark` job, ubuntu-24.04 x86_64, medians of 5
+  runs), after the speed work:**
+
+  | Scenario | Build | 13C | HSQC | HMBC | Full scoring |
+  |---|---|---|---|---|---|
+  | worst | native | 84 ms | 251 ms | 62 ms | **394 ms** |
+  | worst | wasm | 109 ms | 347 ms | 104 ms | **558 ms** |
+  | no-DEPT | native | 86 ms | 252 ms | 62 ms | **401 ms** |
+  | no-DEPT | wasm | 126 ms | 351 ms | 103 ms | **574 ms** |
+  | typical | native | 5 ms | 13 ms | 3 ms | **20 ms** |
+  | typical | wasm | 6 ms | 17 ms | 5 ms | **28 ms** |
+
+  Pruning totals: slowest 95 ms native, 117 ms wasm.
 - **Rejected:** a smaller but equivalent HSQC pairing table. The best total is the same, but
   it breaks exact ties (which of two slots sharing a cross peak counts as the overlap)
   differently. That moves variant B2's 13C offset, so HSQC scores changed. See the methods
   file, "Changes".
-- **Result:** with all 9,989 candidates scored, the full scoring is about 2.8 times the 0.3 s
-  budget. With 461 candidates it is well inside it. Of the remaining time, about 70% is the
+- **Result:** with all 9,989 candidates scored, the full scoring is over the 0.3 s budget:
+  about 1.3 times it natively and 1.9 times it in wasm on CI, 2.8 times on the chemist's Mac. With 461 candidates it is well inside it. Of the remaining time, about 70% is the
   HSQC pairing (two optimal-matching runs per candidate, because of B2).
 - **Guard (the chemist's decision, 2026-12-20):** CI's benchmark job keeps guarding the 13C
   scoring time (`--score-budget-ms 300`). `--full-score-budget-ms` guards the full time; CI
