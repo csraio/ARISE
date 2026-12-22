@@ -1,0 +1,63 @@
+name: build real benchmark case (by hand)
+
+# Picks the full-scoring benchmark's real BMRB case (docs/methods/benchmark_real_case.md; the
+# chemist's decision, 2026-12-22): the PubChem searches and RDKit work run here, never on the
+# chemist's laptop. Started by hand only ("Run workflow" on GitHub, or
+# `gh workflow run build-bench-case.yml`), so it never runs on pull requests or blocks CI. It
+# walks the committed tests/data/benchmark_case/case_order.tsv (scripts/build_bench_case.py
+# fetch) and uploads what it wrote as an artifact; the files reach main only through a normal
+# pull request. walked.tsv is uploaded whether or not a case was taken.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Dry run: walk at most this many cases (empty for the real run)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-bench-case
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    name: walk the BMRB cases
+    runs-on: ubuntu-24.04
+    # At most 158 PubChem searches; the P2b walk of 50+ searches took minutes.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the pinned reference tools (RDKit)
+        run: ARISE_REFERENCE_PYTHON="$(command -v python3.13)" sh scripts/install_reference_tools.sh
+
+      - name: Test the builder
+        run: ~/.local/share/arise-reference/bin/python -I -m unittest discover -s scripts -p 'test_build_bench_case.py'
+
+      - name: Walk the cases
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/bench-case"
+          if [ -n "$LIMIT" ]; then
+            ~/.local/share/arise-reference/bin/python -I scripts/build_bench_case.py fetch --out "$out" --limit "$LIMIT"
+          else
+            ~/.local/share/arise-reference/bin/python -I scripts/build_bench_case.py fetch --out "$out"
+          fi
+
+      - name: Upload what the walk wrote
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-case
+          path: ${{ runner.temp }}/bench-case/
+          if-no-files-found: error
+          retention-days: 30
