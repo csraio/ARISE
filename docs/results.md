@@ -1003,6 +1003,24 @@ looked up): `docs/methods/benchmark_real_case.md`.
   every candidate is scored: about 2.3 times it on the chemist's Mac. The HMBC step is about a
   third of the trial's, as expected with 7 cross peaks instead of 50, and the HSQC pairing is
   now about 72% of the time. In the typical scenario, the confirmed groups leave 85 candidates
-  and scoring takes 5 ms. CI medians follow from this PR's run.
+  and scoring takes 5 ms.
+- **CI (GitHub Actions run 51125402641, `benchmark` job, ubuntu-24.04 x86_64, medians of 5
+  runs):**
+
+  | Case | Scenario | Build | 13C | HSQC | HMBC | Full scoring |
+  |---|---|---|---|---|---|---|
+  | real | worst | native | 80 ms | 239 ms | 21 ms | **339 ms** |
+  | real | worst | wasm | 109 ms | 334 ms | 28 ms | **472 ms** |
+  | real | no-DEPT | native | 86 ms | 237 ms | 21 ms | **350 ms** |
+  | real | no-DEPT | wasm | 116 ms | 329 ms | 28 ms | **473 ms** |
+  | real | typical | native | 0.8 ms | 1.6 ms | 0.2 ms | **2.6 ms** |
+  | real | typical | wasm | 1.1 ms | 2.2 ms | 0.2 ms | **3.5 ms** |
+  | trial (C15H20O3) | worst | native | 92 ms | 277 ms | 67 ms | **436 ms** |
+  | trial (C15H20O3) | worst | wasm | 129 ms | 392 ms | 112 ms | **649 ms** |
+
+  On CI the real case's full scoring is about 1.2 times the budget natively and 1.6 times it
+  in wasm. Pruning totals: slowest 96 ms native and 124 ms wasm on the real case, 102 ms and
+  126 ms on C15H20O3. Both CI guards passed (C15H20O3: total 102 ms, 13C 95.5 ms native; 126 ms
+  and 139 ms wasm).
 - **Snapshot:** `tests/golden/scoring_snapshot.tsv` was regenerated on purpose to add the real
   case's 33,168 results; the C15H20O3 part is byte-for-byte unchanged.
