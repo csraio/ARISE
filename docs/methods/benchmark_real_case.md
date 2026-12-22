@@ -128,6 +128,13 @@ The work stops there. The chemist gets a rundown before anything else is done:
 - The scoring snapshot (`tests/golden/scoring_snapshot.tsv`) gains the real case, regenerated
   on purpose and said so in the commit message.
 - The trial numbers on C15H20O3 stay in `docs/results.md`, labelled as derived spectra.
+- The taken case's search is committed as `tests/data/benchmark_case/pubchem_<formula>.csv`,
+  beside `walked.tsv`. It is kept out of `tests/data/` because the tests that glob
+  `tests/data/pubchem_*.csv` (the equivalence snapshot, the P2b tuning formulas) would
+  otherwise pick it up.
+- Matching the true structure to its candidate: ARISE has no canonical SMILES, so the test
+  compares every atom's radius-6 sphere codes, sorted, and requires exactly one candidate to
+  match.
 
 ## 8. Limits
 

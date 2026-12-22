@@ -103,6 +103,16 @@ inline constexpr std::array<std::string_view, @ARISE_BENCHMARK_PUBCHEM_CHUNK_COU
     kBenchmarkPubchemChunks{
 @ARISE_BENCHMARK_PUBCHEM_CHUNKS@};
 
+// The real benchmark case (docs/methods/benchmark_real_case.md): the walk over the BMRB cases
+// (scripts/build_bench_case.py), naming the case taken, and its formula's PubChem search.
+// The case's spectra are the BMRB lists below.
+inline constexpr std::array<std::string_view, @ARISE_REAL_CASE_WALKED_CHUNK_COUNT@>
+    kRealCaseWalkedChunks{
+@ARISE_REAL_CASE_WALKED_CHUNKS@};
+inline constexpr std::array<std::string_view, @ARISE_REAL_CASE_PUBCHEM_CHUNK_COUNT@>
+    kRealCasePubchemChunks{
+@ARISE_REAL_CASE_PUBCHEM_CHUNKS@};
+
 // The results the plan-3d speed work must not change (bench/arise_snapshot): one
 // fingerprint per candidate of every recorded search.
 inline constexpr std::array<std::string_view, @ARISE_EQUIVALENCE_SNAPSHOT_CHUNK_COUNT@>

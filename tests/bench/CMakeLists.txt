@@ -1,4 +1,4 @@
-add_executable(arise_bench_tests prune_pipeline_test.cpp snapshot_test.cpp)
+add_executable(arise_bench_tests prune_pipeline_test.cpp real_case_test.cpp snapshot_test.cpp)
 target_link_libraries(arise_bench_tests
     PRIVATE
         arise_bench_pipeline

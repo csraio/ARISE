@@ -967,3 +967,42 @@ derived from ARISE for now: `docs/methods/benchmark_full_scoring.md`.
   scoring time (`--score-budget-ms 300`). `--full-score-budget-ms` guards the full time; CI
   will use it once HSQC and HMBC are scored only on the 13C top N, which is planned next with
   N chosen by measurement.
+
+## Full scoring time on a real case: BMRB bmse000050 (2026-12-22)
+
+The same timing as the previous section, but on a case whose spectra are all measured, so its
+HSQC and HMBC are not made by ARISE. How the case was chosen (rule fixed before any case was
+looked up): `docs/methods/benchmark_real_case.md`.
+
+- **The walk (GitHub Actions run 51114738279, `build-bench-case.yml`, 2026-12-22):** 158 BMRB
+  cases were eligible (13C, DEPT-135, DEPT-90, HSQC and assigned HMBC on one sample), ordered by
+  assigned HMBC cross peaks. The first 9 had PubChem searches of 60 to 8,404 rows, all under
+  10,000. The 10th was taken: **bmse000050 sample 1, which BMRB names L-tryptophan, C11H12N2O2,
+  in D2O; 12,317 PubChem rows** (11,056 candidates after cleaning). Every case walked, with its
+  row count: `tests/data/benchmark_case/walked.tsv`; the search, queried 2026-12-22:
+  `tests/data/benchmark_case/pubchem_C11H12N2O2.csv`.
+- **Its spectra (BMRB, measured):** 11 13C peaks, typed by ARISE's own DEPT reading
+  (`nmr1d::classify_carbons`) from 7 DEPT-135 and 6 DEPT-90 peaks; 13 HSQC and 7 HMBC cross
+  peaks. Checks (`tests/bench/real_case_test.cpp`): the types allow the hydrogen count BMRB
+  gives every assigned carbon, and the true structure is exactly one candidate and stays active
+  in all three scenarios.
+- **Command:** `build/release/bench/arise_bench --runs 5` (release build; medians of 5 runs
+  after one warm-up). The benchmark now runs both cases; `--budget-ms` and `--score-budget-ms`
+  still judge C15H20O3, as before, and `--full-score-budget-ms` judges the real case.
+- **The chemist's Mac (native, median):**
+
+  | Scenario | Scored | 13C | HSQC | HMBC | Full scoring |
+  |---|---|---|---|---|---|
+  | worst | 11,056 | 157 ms | 494 ms | 32 ms | **686 ms** |
+  | no-DEPT | 11,056 | 163 ms | 491 ms | 32 ms | **686 ms** |
+  | typical | 85 | 1 ms | 3 ms | 0.3 ms | **5 ms** |
+
+  For comparison, the same run gave the trial case (C15H20O3, 9,989 candidates, derived HSQC and
+  HMBC) 825 ms (worst) and 830 ms (no-DEPT). The real case's pruning totals: slowest 240 ms.
+- **Result:** with real spectra, the full scoring is still well over the 0.3 s budget when
+  every candidate is scored: about 2.3 times it on the chemist's Mac. The HMBC step is about a
+  third of the trial's, as expected with 7 cross peaks instead of 50, and the HSQC pairing is
+  now about 72% of the time. In the typical scenario, the confirmed groups leave 85 candidates
+  and scoring takes 5 ms. CI medians follow from this PR's run.
+- **Snapshot:** `tests/golden/scoring_snapshot.tsv` was regenerated on purpose to add the real
+  case's 33,168 results; the C15H20O3 part is byte-for-byte unchanged.

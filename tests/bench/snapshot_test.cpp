@@ -215,20 +215,27 @@ TEST(BenchmarkReference, ResultsMatchTheEquivalenceSnapshot) {
 }
 
 TEST(BenchmarkReference, ScoresMatchTheScoringSnapshot) {
-    // tests/golden/scoring_snapshot.tsv, written by bench/arise_snapshot --scoring before the
-    // speed work on the HSQC and HMBC scores: every candidate's 13C, HSQC and HMBC results,
-    // doubles to the last bit, must stay exactly the same.
+    // tests/golden/scoring_snapshot.tsv, written by bench/arise_snapshot --scoring: every
+    // candidate's 13C, HSQC and HMBC results in both benchmark cases (the pruning case, then
+    // the real BMRB case since 2026-12-22), doubles to the last bit, must stay exactly the same.
 #ifdef __EMSCRIPTEN__
-    GTEST_SKIP() << "scores 20,000 candidates; far slower under wasm checks";
+    GTEST_SKIP() << "scores about 63,000 candidates; far slower under wasm checks";
 #else
-    const auto inputs = arise::bench::scoring_inputs(
-        benchmark_case(), arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks),
+    const auto taken =
+        arise::bench::taken_case(arise::test::join_chunks(arise::test::kRealCaseWalkedChunks));
+    ASSERT_TRUE(taken);
+    const auto real = arise::bench::read_real_case(
+        taken.value(), arise::test::join_chunks(arise::test::kBmrbCasesChunks),
+        arise::test::join_chunks(arise::test::kBmrbPeaksChunks),
+        arise::test::join_chunks(arise::test::kBmrbHmbcChunks));
+    ASSERT_TRUE(real);
+    const auto results = arise::bench::scoring_snapshot_results(
+        benchmark_case(), arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks),
+        real.value(), arise::test::join_chunks(arise::test::kRealCasePubchemChunks),
+        arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks),
         arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks));
-    ASSERT_TRUE(inputs);
-    const auto results = arise::bench::scoring_results(
-        arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks), benchmark_case(),
-        inputs.value());
     ASSERT_TRUE(results);
+    ASSERT_EQ(results.value().size(), 6U) << "two cases, three scenarios each";
     const auto committed = arise::test::join_chunks(arise::test::kScoringSnapshotChunks);
     EXPECT_TRUE(committed.starts_with(arise::bench::scoring_header()))
         << "the snapshot's header changed; regenerate on purpose with arise_snapshot --scoring";
