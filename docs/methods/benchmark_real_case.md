@@ -73,6 +73,33 @@ candidates). The searches run on GitHub Actions, in a workflow started by hand, 
 its query date and URL (golden rule 4). The files reach `main` only through a normal pull
 request.
 
+A case whose structure carries a net charge is recorded as "charged" and not searched:
+PubChem's formula search takes a neutral formula, and the pruning that the benchmark times
+assumes a neutral molecule. (Decided before any case's formula was looked at.)
+
+### The builder
+
+`scripts/build_bench_case.py` does this in two steps. Its rules are tested in
+`scripts/test_build_bench_case.py` on small synthetic peak lists, so no network is needed:
+
+1. **`order`** (on any machine with the pinned RDKit venv, `scripts/install_reference_tools.sh`)
+   reads the three committed BMRB files, keeps the eligible cases (section 3), sorts them
+   (section 4) and writes `tests/data/benchmark_case/case_order.tsv`. Each line has the
+   position, entry, sample, number of assigned HMBC cross peaks and RDKit's formula. The
+   file is committed, so the order is fixed before any PubChem search runs.
+2. **`fetch`** (on GitHub Actions only, `.github/workflows/build-bench-case.yml`, started by
+   hand) walks that order (section 5) and writes:
+   - `walked.tsv`: every case walked, with its formula, PubChem row count and verdict. It
+     is written whether or not a case is taken, so the rundown of section 6 comes from it;
+   - when a case is taken, its PubChem search as PubChem returned it,
+     `pubchem_<formula>.csv`, with the query date and URL in `walked.tsv`.
+
+   The run's files are uploaded as an artifact. They reach `main` only through a pull
+   request, with the run ID in `docs/results.md`.
+
+The case's spectra are not copied: the benchmark reads them from the committed
+`bmrb_peaks.tsv` and `bmrb_hmbc.tsv` by entry and sample.
+
 ## 6. If no BMRB case qualifies
 
 The work stops there. The chemist gets a rundown before anything else is done:
