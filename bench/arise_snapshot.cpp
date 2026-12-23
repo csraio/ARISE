@@ -1,7 +1,7 @@
 // Development-only: writes the snapshots of results the speed work must leave unchanged.
 // Usage: arise_snapshot > tests/golden/equivalence_snapshot.tsv (plan 3d), or
 //        arise_snapshot --scoring > tests/golden/scoring_snapshot.tsv (the 13C, HSQC and
-//        HMBC scores of the benchmark case's candidates).
+//        HMBC scores of both benchmark cases' candidates).
 #include "reference_fixtures.hpp"
 #include "snapshot.hpp"
 
@@ -24,16 +24,23 @@ int write_equivalence(const arise::bench::BenchmarkCase& benchmark_case) {
 }
 
 int write_scoring(const arise::bench::BenchmarkCase& benchmark_case) {
-    const auto inputs = arise::bench::scoring_inputs(
-        benchmark_case, arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks),
-        arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks));
-    if (!inputs) {
-        std::cerr << inputs.error().message << "\n";
+    const auto taken =
+        arise::bench::taken_case(arise::test::join_chunks(arise::test::kRealCaseWalkedChunks));
+    const auto real =
+        taken ? arise::bench::read_real_case(
+                    taken.value(), arise::test::join_chunks(arise::test::kBmrbCasesChunks),
+                    arise::test::join_chunks(arise::test::kBmrbPeaksChunks),
+                    arise::test::join_chunks(arise::test::kBmrbHmbcChunks))
+              : arise::core::Result<arise::bench::RealCase>{taken.error()};
+    if (!real) {
+        std::cerr << real.error().message << "\n";
         return 1;
     }
-    const auto results = arise::bench::scoring_results(
-        arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks), benchmark_case,
-        inputs.value());
+    const auto results = arise::bench::scoring_snapshot_results(
+        benchmark_case, arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks),
+        real.value(), arise::test::join_chunks(arise::test::kRealCasePubchemChunks),
+        arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks),
+        arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks));
     if (!results) {
         std::cerr << results.error().message << "\n";
         return 1;

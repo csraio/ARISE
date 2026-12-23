@@ -1,14 +1,20 @@
-// Development-only: times ARISE's cleaning and pruning of the benchmark case (plan 3d;
-// ADR 0002 target: 10,000 PubChem rows in under 100 ms, native and wasm), and the scoring of
-// every surviving candidate (ADR 0004 budget: 0.3 s) by predicted 13C shifts, then against an
-// HSQC and an HMBC as the page scores them, reported apart from the pruning total. The HSQC
-// and HMBC are derived from ARISE (derive_correlations; docs/methods/benchmark_full_scoring.md).
-// The data are compiled in, so the same program runs natively and under Node.
+// Development-only: times ARISE's cleaning and pruning (plan 3d; ADR 0002 target: 10,000
+// PubChem rows in under 100 ms, native and wasm), and the scoring of every surviving
+// candidate (ADR 0004 budget: 0.3 s) by predicted 13C shifts, then against an HSQC and an
+// HMBC as the page scores them, reported apart from the pruning total. Two cases are run:
+// - the pruning case (nmrshiftdb2 record 2337, C15H20O3), whose HSQC and HMBC are derived from
+//   ARISE (derive_correlations; docs/methods/benchmark_full_scoring.md);
+// - the real case, a BMRB sample with measured 13C, DEPT, HSQC and HMBC
+//   (docs/methods/benchmark_real_case.md).
+// --budget-ms and --score-budget-ms judge the pruning case, as they always have;
+// --full-score-budget-ms judges the real case. The data are compiled in, so the same program
+// runs natively and under Node.
 //   usage: arise_bench [--runs N] [--budget-ms X] [--score-budget-ms Y]
 //                      [--full-score-budget-ms Z] [--table FILE]
-// Exits 1 when the slowest scenario's median pruning total exceeds X (--budget-ms), its
-// median 13C scoring time exceeds Y (--score-budget-ms) or its median full scoring time
-// (13C + HSQC + HMBC) exceeds Z (--full-score-budget-ms); 2 on errors.
+// Exits 1 when the pruning case's slowest scenario's median pruning total exceeds X
+// (--budget-ms) or its median 13C scoring time exceeds Y (--score-budget-ms), or when the
+// real case's slowest median full scoring time (13C + HSQC + HMBC) exceeds Z
+// (--full-score-budget-ms); 2 on errors.
 #include "prune_pipeline.hpp"
 #include "reference_fixtures.hpp"
 
@@ -71,10 +77,19 @@ arise::core::Result<AllEvidence> all_evidence(const arise::bench::BenchmarkCase&
     return evidence;
 }
 
-// What the scoring stages score with: the 13C and 1H tables and the derived correlations.
-struct Scoring {
+// The shift tables the scoring stages predict with, shared by both cases.
+struct Tables {
     arise::predict::ShiftTable carbon;
     arise::predict::ShiftTable proton;
+};
+
+// One case to time: its PubChem search, the evidence per scenario, its HSQC and HMBC, and
+// how the report names it.
+struct BenchCase {
+    std::string title;       // e.g. "C15H20O3, nmrshiftdb2 record 2337"
+    std::string correlated;  // e.g. "derived from ARISE" or "measured"
+    std::string csv;
+    AllEvidence evidence;
     arise::bench::DerivedCorrelations correlations;
 };
 
@@ -90,20 +105,20 @@ struct ScoreTimes {
 arise::core::Result<ScoreTimes> score_once(
     const arise::bench::Parsed& parsed, const std::vector<arise::filter::CarbonFit>& fits,
     const std::vector<std::optional<arise::chem::Perception>>& perceptions,
-    const arise::bench::Evidence& evidence, const Scoring& scoring) {
+    const arise::bench::Evidence& evidence, const Tables& tables,
+    const arise::bench::DerivedCorrelations& correlations) {
     ScoreTimes times;
     auto start = Clock::now();
     std::vector<std::vector<arise::predict::ShiftPrediction>> predictions;
     const auto carbon = arise::bench::score(parsed.molecules, fits, perceptions, evidence.peaks,
-                                            scoring.carbon, predictions);
+                                            tables.carbon, predictions);
     times.carbon = since(start);
     if (!carbon) {
         return carbon.error();
     }
-    const auto& correlations = scoring.correlations;
     start = Clock::now();
     const auto hsqc = arise::bench::score_hsqc(parsed.molecules, fits, perceptions, predictions,
-                                               correlations.hsqc, scoring.proton);
+                                               correlations.hsqc, tables.proton);
     times.hsqc = since(start);
     if (!hsqc) {
         return hsqc.error();
@@ -123,10 +138,11 @@ arise::core::Result<ScoreTimes> score_once(
 }
 
 // One run of every stage; samples are kept unless `warm_up`.
-std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evidence,
-                                    const Scoring& scoring, bool warm_up, Samples& samples) {
+std::optional<std::string> run_once(const BenchCase& bench_case, const Tables& tables, bool warm_up,
+                                    Samples& samples) {
+    const auto& evidence = bench_case.evidence;
     auto start = Clock::now();
-    const auto imported = arise::bench::clean(csv);
+    const auto imported = arise::bench::clean(bench_case.csv);
     const double clean_ms = since(start);
     if (!imported) {
         return imported.error().message;
@@ -154,7 +170,8 @@ std::optional<std::string> run_once(std::string_view csv, const AllEvidence& evi
         if (order.size() != samples.candidates) {
             return "the ranking lost candidates";
         }
-        const auto times = score_once(parsed, fits.value(), perceptions, evidence[s], scoring);
+        const auto times = score_once(parsed, fits.value(), perceptions, evidence[s], tables,
+                                      bench_case.correlations);
         if (!times) {
             return times.error().message;
         }
@@ -184,11 +201,11 @@ void print_row(std::string_view label, const std::vector<double>& samples) {
               << summary.value().median << std::setw(9) << summary.value().max << "\n";
 }
 
-void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, std::size_t runs,
-                  const arise::bench::DerivedCorrelations& correlations) {
-    std::cout << "ARISE benchmark: " << c.formula << ", " << samples.rows << " PubChem rows, "
-              << samples.candidates << " candidates; nmrshiftdb2 record " << c.record << "; "
-              << runs << " runs after one warm-up\n"
+void print_report(const BenchCase& bench_case, const Samples& samples, std::size_t runs) {
+    const auto& correlations = bench_case.correlations;
+    std::cout << "ARISE benchmark: " << bench_case.title << "; " << samples.rows
+              << " PubChem rows, " << samples.candidates << " candidates; " << runs
+              << " runs after one warm-up\n"
               << "  " << std::left << std::setw(22) << "stage (ms)" << std::right << std::setw(9)
               << "min" << std::setw(9) << "median" << std::setw(9) << "max" << "\n";
     print_row("clean", samples.clean);
@@ -201,7 +218,7 @@ void print_report(const arise::bench::BenchmarkCase& c, const Samples& samples, 
     }
     std::cout << "  scoring (apart from the total; candidates scored), against "
               << correlations.hsqc.size() << " HSQC and " << correlations.hmbc.size()
-              << " HMBC cross peaks derived from ARISE:\n";
+              << " HMBC cross peaks " << bench_case.correlated << ":\n";
     for (std::size_t s = 0; s < kScenarios.size(); ++s) {
         const std::string name{arise::bench::to_string(kScenarios[s])};
         print_row("13C " + name + " (" + std::to_string(samples.scored[s]) + ")", samples.score[s]);
@@ -255,25 +272,88 @@ arise::core::Result<arise::predict::ShiftTable> scoring_table(
     return arise::predict::ShiftTable::read(bytes);
 }
 
-// The scoring tables and the correlations derived for the benchmark case.
-arise::core::Result<Scoring> scoring_setup(const arise::bench::BenchmarkCase& c,
-                                           const std::optional<std::string>& table_path) {
+// The 13C table (built from the compiled-in extract, or read from --table) and the 1H table
+// (built from the compiled-in 1H extract).
+arise::core::Result<Tables> tables_setup(const std::optional<std::string>& table_path) {
     auto carbon = scoring_table(table_path);
     if (!carbon) {
         return carbon.error();
     }
-    auto proton =
-        arise::bench::benchmark_table(arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks));
-    const auto extract = arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks);
-    auto correlations = arise::bench::derive_correlations(c.record, extract, proton);
+    return Tables{
+        .carbon = std::move(carbon).value(),
+        .proton = arise::bench::benchmark_table(
+            arise::test::join_chunks(arise::test::kNmrshiftdb1hChunks)),
+    };
+}
+
+// The pruning case: nmrshiftdb2's record and its search, with correlations derived from ARISE.
+arise::core::Result<BenchCase> pruning_case(const Tables& tables) {
+    const auto c = arise::bench::parse_benchmark_case(
+        arise::test::join_chunks(arise::test::kBenchmarkSpectrumChunks));
+    if (!c) {
+        return c.error();
+    }
+    auto evidence = all_evidence(c.value());
+    if (!evidence) {
+        return evidence.error();
+    }
+    auto correlations = arise::bench::derive_correlations(
+        c.value().record, arise::test::join_chunks(arise::test::kNmrshiftdbAllChunks),
+        tables.proton);
     if (!correlations) {
         return correlations.error();
     }
-    return Scoring{
-        .carbon = std::move(carbon).value(),
-        .proton = std::move(proton),
+    return BenchCase{
+        .title = c.value().formula + ", nmrshiftdb2 record " + std::to_string(c.value().record),
+        .correlated = "derived from ARISE",
+        .csv = arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks),
+        .evidence = std::move(evidence).value(),
         .correlations = std::move(correlations).value(),
     };
+}
+
+// The real case: the BMRB sample the walk took, with its measured lists.
+arise::core::Result<BenchCase> real_case() {
+    const auto taken =
+        arise::bench::taken_case(arise::test::join_chunks(arise::test::kRealCaseWalkedChunks));
+    if (!taken) {
+        return taken.error();
+    }
+    auto real = arise::bench::read_real_case(
+        taken.value(), arise::test::join_chunks(arise::test::kBmrbCasesChunks),
+        arise::test::join_chunks(arise::test::kBmrbPeaksChunks),
+        arise::test::join_chunks(arise::test::kBmrbHmbcChunks));
+    if (!real) {
+        return real.error();
+    }
+    auto evidence = all_evidence(real.value().spectrum);
+    if (!evidence) {
+        return evidence.error();
+    }
+    return BenchCase{
+        .title = taken.value().formula + ", BMRB " + taken.value().entry + " sample " +
+                 taken.value().sample,
+        .correlated = "measured",
+        .csv = arise::test::join_chunks(arise::test::kRealCasePubchemChunks),
+        .evidence = std::move(evidence).value(),
+        .correlations = std::move(real.value().correlations),
+    };
+}
+
+// Times `bench_case` for `runs` runs after one warm-up and prints its report.
+arise::core::Result<Samples> time_case(const BenchCase& bench_case, const Tables& tables,
+                                       std::size_t runs) {
+    Samples samples;
+    for (std::size_t r = 0; r <= runs; ++r) {  // run 0 warms up
+        if (const auto error = run_once(bench_case, tables, r == 0, samples)) {
+            return arise::core::Error{
+                .code = arise::core::ErrorCode::InvalidArgument,
+                .message = *error,
+            };
+        }
+    }
+    print_report(bench_case, samples, runs);
+    return samples;
 }
 
 int run(std::span<char*> raw) {
@@ -288,37 +368,31 @@ int run(std::span<char*> raw) {
                      "[--full-score-budget-ms Z] [--table FILE]\n";
         return kErrorExit;
     }
-    const auto spectrum = arise::test::join_chunks(arise::test::kBenchmarkSpectrumChunks);
-    const auto csv = arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks);
-    const auto benchmark_case = arise::bench::parse_benchmark_case(spectrum);
-    const auto evidence = benchmark_case ? all_evidence(benchmark_case.value())
-                                         : arise::core::Result<AllEvidence>{benchmark_case.error()};
-    if (!evidence) {
-        std::cerr << evidence.error().message << "\n";
-        return kErrorExit;
-    }
-    // Setup, not timed: the 13C table (built from the compiled-in extract, or read from
-    // --table), the 1H table (built from the compiled-in 1H extract) and the HSQC and HMBC.
-    const auto scoring = scoring_setup(benchmark_case.value(), options.value().table_path);
-    if (!scoring) {
-        std::cerr << scoring.error().message << "\n";
-        return kErrorExit;
-    }
-    Samples samples;
-    for (std::size_t r = 0; r <= options.value().runs; ++r) {  // run 0 warms up
-        if (const auto error = run_once(csv, evidence.value(), scoring.value(), r == 0, samples)) {
-            std::cerr << *error << "\n";
-            return kErrorExit;
-        }
-    }
-    print_report(benchmark_case.value(), samples, options.value().runs,
-                 scoring.value().correlations);
     const auto& o = options.value();
+    // Setup, not timed: the tables, both cases' evidence and their HSQC and HMBC.
+    const auto tables = tables_setup(o.table_path);
+    const auto pruning =
+        tables ? pruning_case(tables.value()) : arise::core::Result<BenchCase>{tables.error()};
+    const auto real = pruning ? real_case() : arise::core::Result<BenchCase>{pruning.error()};
+    if (!real) {
+        std::cerr << real.error().message << "\n";
+        return kErrorExit;
+    }
+    const auto pruning_samples = time_case(pruning.value(), tables.value(), o.runs);
+    const auto real_samples = pruning_samples
+                                  ? time_case(real.value(), tables.value(), o.runs)
+                                  : arise::core::Result<Samples>{pruning_samples.error()};
+    if (!real_samples) {
+        std::cerr << real_samples.error().message << "\n";
+        return kErrorExit;
+    }
     int code = 0;
     for (const auto& [what, per_scenario, budget] : {
-             std::tuple{"total", &samples.total, o.budget_ms},
-             std::tuple{"13C scoring time", &samples.score, o.score_budget_ms},
-             std::tuple{"full scoring time", &samples.full, o.full_score_budget_ms},
+             std::tuple{"total (pruning case)", &pruning_samples.value().total, o.budget_ms},
+             std::tuple{"13C scoring time (pruning case)", &pruning_samples.value().score,
+                        o.score_budget_ms},
+             std::tuple{"full scoring time (real case)", &real_samples.value().full,
+                        o.full_score_budget_ms},
          }) {
         const auto slowest = slowest_median(*per_scenario);
         if (!slowest) {

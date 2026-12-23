@@ -84,9 +84,12 @@ budget of ADR 0004 (the chemist's decision, 2026-12-09; CI medians then: 134 ms 
 wasm, run 48241402457). That guard still covers only the 13C scoring: the full 13C + HSQC +
 HMBC time is over 0.3 s with 10,000 survivors, so it is reported, not guarded in CI, until HSQC
 and HMBC are scored only on the 13C top N (the chemist's decision, 2026-12-20;
-`docs/methods/benchmark_full_scoring.md`). `tests/golden/scoring_snapshot.tsv` (written by
-`arise_snapshot --scoring`) records every candidate's 13C, HSQC and HMBC results; speed work
-on the scores must leave it unchanged. The 100 ms goal is revisited once the web client exists.
+`docs/methods/benchmark_full_scoring.md`). The full time is judged on a real case, a BMRB
+sample with measured 13C, DEPT, HSQC and HMBC (`docs/methods/benchmark_real_case.md`; the
+pruning and 13C guards stay on C15H20O3). `tests/golden/scoring_snapshot.tsv` (written by
+`arise_snapshot --scoring`) records every candidate's 13C, HSQC and HMBC results in both cases;
+speed work on the scores must leave it unchanged. The 100 ms goal is revisited once the web
+client exists.
 
 ## C++ conventions
 - C++20, no compiler extensions. Allowed: concepts, `std::span`, `<bit>`,

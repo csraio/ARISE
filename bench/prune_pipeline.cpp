@@ -500,6 +500,191 @@ core::Result<std::vector<std::optional<predict::HmbcScore>>> score_hmbc(
     return scores;
 }
 
+namespace {
+
+core::Error parse_error(const std::string& message) {
+    return {.code = core::ErrorCode::ParseError, .message = "arise_bench: " + message};
+}
+
+// The data lines of a '#'-commented text, split into tab-separated fields.
+std::vector<std::vector<std::string_view>> data_fields(std::string_view text) {
+    std::vector<std::vector<std::string_view>> lines;
+    for (const auto line : split(text, '\n')) {
+        if (!line.empty() && line.front() != '#') {
+            lines.push_back(split(line, '\t'));
+        }
+    }
+    return lines;
+}
+
+// The measured lists of one BMRB sample, as classify_carbons and the scoring stages take them.
+struct SampleLists {
+    std::vector<io::CarbonPeak> carbon;
+    std::vector<io::DeptPeak> dept135;
+    std::vector<io::DeptPeak> dept90;
+    std::vector<io::CorrelationPeak> hsqc;
+    std::vector<io::CorrelationPeak> hmbc;
+};
+
+// "-" for no shift, a finite decimal, or none for anything else.
+std::optional<std::optional<double>> read_shift(std::string_view text) {
+    if (text == "-") {
+        return std::optional<double>{};
+    }
+    const auto value = io::parse_decimal(text);
+    if (!value || !std::isfinite(value.value())) {
+        return std::nullopt;
+    }
+    return std::optional<double>{value.value()};
+}
+
+// The fields joined back into their line, for error messages.
+std::string line_of(const std::vector<std::string_view>& fields) {
+    std::string joined;
+    for (const auto field : fields) {
+        joined += (joined.empty() ? "" : "\t") + std::string{field};
+    }
+    return joined;
+}
+
+// Adds a 2D cross peak with both shifts to its list; one without either shift is not usable.
+void add_cross_peak(std::string_view list, std::optional<double> h, std::optional<double> c,
+                    SampleLists& lists) {
+    if (h && c) {
+        (list == "HSQC" ? lists.hsqc : lists.hmbc)
+            .push_back({
+                .proton = core::Ppm{*h},
+                .carbon = core::Ppm{*c},
+                .intensity = std::nullopt,
+            });
+    }
+}
+
+// Adds one bmrb_peaks.tsv / bmrb_hmbc.tsv line of the sample to `lists`.
+std::optional<core::Error> add_peak(const std::vector<std::string_view>& fields,
+                                    SampleLists& lists) {
+    const auto line = [&] { return line_of(fields); };
+    if (fields.size() != 10) {
+        return parse_error("a BMRB peak line needs 10 fields: " + line());
+    }
+    const auto h = read_shift(fields[4]);
+    const auto c = read_shift(fields[5]);
+    if (!h || !c) {
+        return parse_error("bad shift in: " + line());
+    }
+    const auto list = fields[2];
+    if (list == "HSQC" || list == "HMBC") {
+        add_cross_peak(list, *h, *c, lists);
+        return std::nullopt;
+    }
+    if (list != "13C" && list != "DEPT135" && list != "DEPT90") {
+        return std::nullopt;  // the 1D 1H list is not used
+    }
+    if (!*c) {
+        return parse_error("a " + std::string{list} + " peak without a 13C shift: " + line());
+    }
+    const core::Ppm shift{**c};
+    if (list == "13C") {
+        lists.carbon.push_back({.shift = shift, .intensity = std::nullopt});
+    } else if (list == "DEPT90") {
+        lists.dept90.push_back({.shift = shift, .intensity = 1.0});
+    } else if (fields[6] == "positive" || fields[6] == "negative") {
+        lists.dept135.push_back(
+            {.shift = shift, .intensity = fields[6] == "positive" ? 1.0 : -1.0});
+    } else {
+        return parse_error("a DEPT-135 peak needs the phase positive or negative: " + line());
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+core::Result<TakenCase> taken_case(std::string_view walked) {
+    std::optional<TakenCase> taken;
+    for (const auto& fields : data_fields(walked)) {
+        if (fields.size() != 7) {
+            return parse_error("a walked.tsv line needs 7 fields");
+        }
+        if (fields[6] != "taken") {
+            continue;
+        }
+        const auto rows = parse_whole(fields[5]);
+        if (!rows) {
+            return parse_error("the taken case needs a PubChem row count, got '" +
+                               std::string{fields[5]} + "'");
+        }
+        if (taken) {
+            return parse_error("walked.tsv lists two cases taken");
+        }
+        taken = TakenCase{
+            .entry = std::string{fields[1]},
+            .sample = std::string{fields[2]},
+            .formula = std::string{fields[4]},
+            .rows = static_cast<std::size_t>(*rows),
+        };
+    }
+    if (!taken) {
+        return core::Error{
+            .code = core::ErrorCode::NotFound,
+            .message = "arise_bench: walked.tsv lists no case taken",
+        };
+    }
+    return *taken;
+}
+
+core::Result<RealCase> read_real_case(const TakenCase& taken, std::string_view cases_text,
+                                      std::string_view peaks_text, std::string_view hmbc_text) {
+    const auto ours = [&](const std::vector<std::string_view>& fields) {
+        return fields.size() >= 2 && fields[0] == taken.entry && fields[1] == taken.sample;
+    };
+    RealCase real;
+    real.taken = taken;
+    for (const auto& fields : data_fields(cases_text)) {
+        if (ours(fields)) {
+            if (fields.size() != 7 || fields[4].empty()) {
+                return parse_error("bad BMRB case line for " + taken.entry);
+            }
+            real.spectrum.structure = std::string{fields[4]};
+        }
+    }
+    if (real.spectrum.structure.empty()) {
+        return core::Error{
+            .code = core::ErrorCode::NotFound,
+            .message = "arise_bench: BMRB case " + taken.entry + " sample " + taken.sample +
+                       " is not in bmrb_cases.tsv",
+        };
+    }
+    SampleLists lists;
+    for (const auto text : {peaks_text, hmbc_text}) {
+        for (const auto& fields : data_fields(text)) {
+            if (!ours(fields)) {
+                continue;
+            }
+            if (const auto error = add_peak(fields, lists)) {
+                return *error;
+            }
+        }
+    }
+    if (lists.carbon.empty() || lists.dept135.empty() || lists.dept90.empty() ||
+        lists.hsqc.empty() || lists.hmbc.empty()) {
+        return invalid("BMRB case " + taken.entry +
+                       " needs 13C, DEPT-135, DEPT-90, HSQC and HMBC peaks");
+    }
+    auto peaks = nmr1d::classify_carbons({
+        .carbon = lists.carbon,
+        .dept135 = std::span<const io::DeptPeak>{lists.dept135},
+        .dept90 = std::span<const io::DeptPeak>{lists.dept90},
+    });
+    if (!peaks) {
+        return peaks.error();
+    }
+    real.spectrum.formula = taken.formula;
+    real.spectrum.peaks = std::move(peaks).value();
+    real.correlations.hsqc = std::move(lists.hsqc);
+    real.correlations.hmbc = std::move(lists.hmbc);
+    return real;
+}
+
 core::Result<Summary> summarize(std::vector<double> samples_ms) {
     if (samples_ms.empty()) {
         return invalid("no timing samples");

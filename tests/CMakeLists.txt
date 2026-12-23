@@ -135,6 +135,20 @@ arise_embed_chunks("${ARISE_REFERENCE_DIR}/benchmark_spectrum.tsv"
                    ARISE_BENCHMARK_SPECTRUM_CHUNKS ARISE_BENCHMARK_SPECTRUM_CHUNK_COUNT)
 arise_embed_chunks("${CMAKE_CURRENT_SOURCE_DIR}/data/pubchem_${CMAKE_MATCH_1}.csv"
                    ARISE_BENCHMARK_PUBCHEM_CHUNKS ARISE_BENCHMARK_PUBCHEM_CHUNK_COUNT)
+# The real benchmark case (docs/methods/benchmark_real_case.md; scripts/build_bench_case.py on
+# GitHub Actions): walked.tsv names the BMRB case taken and its formula, whose PubChem search
+# sits beside it. Its spectra are read from the embedded BMRB lists.
+set(ARISE_REAL_CASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data/benchmark_case")
+file(READ "${ARISE_REAL_CASE_DIR}/walked.tsv" ARISE_REAL_CASE_WALKED)
+string(REGEX MATCH "\n# result: taken [^ ]+ sample [^ ]+ \\(([A-Za-z0-9]+)," _
+       "${ARISE_REAL_CASE_WALKED}")
+if(NOT CMAKE_MATCH_1)
+    message(FATAL_ERROR "tests/data/benchmark_case/walked.tsv names no case taken")
+endif()
+arise_embed_chunks("${ARISE_REAL_CASE_DIR}/walked.tsv"
+                   ARISE_REAL_CASE_WALKED_CHUNKS ARISE_REAL_CASE_WALKED_CHUNK_COUNT)
+arise_embed_chunks("${ARISE_REAL_CASE_DIR}/pubchem_${CMAKE_MATCH_1}.csv"
+                   ARISE_REAL_CASE_PUBCHEM_CHUNKS ARISE_REAL_CASE_PUBCHEM_CHUNK_COUNT)
 # The P2b benchmark (tests/data/benchmark, written by scripts/build_benchmark.py on GitHub
 # Actions): its own header, included only by the benchmark tests, so the other tests do not
 # compile its 5+ MB. The candidate lists are joined in file-name order, each after a

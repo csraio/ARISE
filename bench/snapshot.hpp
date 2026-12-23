@@ -72,4 +72,12 @@ struct ScoringInputs {
 [[nodiscard]] core::Result<std::vector<SearchResults>> scoring_results(
     std::string_view pubchem_csv, const BenchmarkCase& benchmark_case, const ScoringInputs& inputs);
 
+/// The whole scoring snapshot: scoring_results for the pruning case (`pruning_csv`, its
+/// correlations derived by scoring_inputs), then for the real case (`real_csv`, its measured
+/// correlations), both with the tables built from `carbon_extract` and `proton_extract`.
+/// scoring_inputs' and scoring_results' errors.
+[[nodiscard]] core::Result<std::vector<SearchResults>> scoring_snapshot_results(
+    const BenchmarkCase& pruning_case, std::string_view pruning_csv, const RealCase& real,
+    std::string_view real_csv, std::string_view carbon_extract, std::string_view proton_extract);
+
 }  // namespace arise::bench

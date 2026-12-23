@@ -168,6 +168,43 @@ struct DerivedCorrelations {
     std::span<const io::CorrelationPeak> hmbc, std::span<const io::CorrelationPeak> hsqc,
     std::span<const nmr1d::CarbonAssignment> peaks);
 
+/// The real case the walk over BMRB took (tests/data/benchmark_case/walked.tsv;
+/// docs/methods/benchmark_real_case.md).
+struct TakenCase {
+    std::string entry;
+    std::string sample;
+    std::string formula;
+    std::size_t rows = 0;  // of its PubChem search
+};
+
+/// Reads walked.tsv: '#' comments, then tab-separated lines of position, entry, sample,
+/// assigned HMBC cross peaks, formula, PubChem rows ('-' when not searched) and verdict. The
+/// one line whose verdict is "taken". NotFound when no line is; ParseError for a line without
+/// seven fields, a taken line without a row count, or two taken lines.
+[[nodiscard]] core::Result<TakenCase> taken_case(std::string_view walked);
+
+/// A real benchmark case: BMRB's structure and measured lists for one sample.
+struct RealCase {
+    TakenCase taken;
+    /// Formula and structure (BMRB's SMILES) for evidence_for; record 0; the 13C peaks typed by
+    /// nmr1d::classify_carbons from the sample's 13C, DEPT-135 and DEPT-90 lists.
+    BenchmarkCase spectrum;
+    /// The sample's HSQC and HMBC cross peaks with both shifts, in file order, without
+    /// intensities (measured, not derived).
+    DerivedCorrelations correlations;
+};
+
+/// The case `taken` from the BMRB extract's texts (bmrb_cases.tsv, bmrb_peaks.tsv and
+/// bmrb_hmbc.tsv; '#' comments). DEPT-135 peaks are read as phased ("positive" +1,
+/// "negative" -1); DEPT-90 lists no phase and its peaks are read as positive. NotFound when
+/// the case is not in bmrb_cases.tsv; ParseError for a line of the case with a missing or bad
+/// field; InvalidArgument when one of the 13C, DEPT-135, DEPT-90, HSQC or HMBC lists is
+/// empty; classify_carbons' errors otherwise.
+[[nodiscard]] core::Result<RealCase> read_real_case(const TakenCase& taken,
+                                                    std::string_view cases_text,
+                                                    std::string_view peaks_text,
+                                                    std::string_view hmbc_text);
+
 /// Timing statistics of repeated runs, in milliseconds.
 struct Summary {
     double min = 0;
