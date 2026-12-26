@@ -62,3 +62,24 @@ The slice is the start of the file, a few papers, so it is not a random sample.
 - **1H hold-out error:** the same split and measures as P4 part A.
 - **BMRB ranking:** only on fresh cases. The held-out BMRB half has been scored and could
   serve only as a description.
+
+## 3. Two-level scoring: HSQC and HMBC only on the 13C top N (parked 2026-12-26)
+
+**Where it comes from.** Scoring every candidate against 13C, HSQC and HMBC takes 339 ms
+natively and 472 ms in WebAssembly on the real benchmark case, over ADR 0004's 0.3 s budget
+(`docs/results.md`, CI run 51125402641). The fix the chemist approved on 2026-12-20: score
+13C on every candidate (Level 1), and HSQC and HMBC only on the first N of that order
+(Level 2), with N chosen by measurement.
+
+**Where it stands.** The method is drafted in `docs/methods/two_level_scoring.md`; nothing
+has been measured or built. The chemist parked it on 2026-12-26 to work first on ranking
+quality: 1D 1H scoring, multiplicity, and known-compound evidence. Until it lands, CI guards
+only the 13C scoring time, and the full time is reported.
+
+**Open points to decide before it runs** (the draft's last section):
+1. The rule's target: "no tuning case missed", or the plan's upper 95% bound of at most 1%.
+   The 1% bound cannot be met with the 292 tuning cases: even with no miss, the Wilson upper
+   bound is 1.3%.
+2. Two added grid values, N = 2,000 and 5,000. The tuning half's worst 13C-alone rank is
+   3,208, so no N up to 1,000 keeps every case.
+3. The "within Δ of the best 13C score" alternative: reported beside the fixed N, or dropped.
