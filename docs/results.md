@@ -1024,3 +1024,53 @@ looked up): `docs/methods/benchmark_real_case.md`.
   and 139 ms wasm).
 - **Snapshot:** `tests/golden/scoring_snapshot.tsv` was regenerated on purpose to add the real
   case's 33,168 results; the C15H20O3 part is byte-for-byte unchanged.
+
+## A failure case from the chemist: p-coumaric acid, C9H8O3 (2026-12-26)
+
+Not a planned measurement: a diagnosis of one case where ARISE did badly, to choose what to
+build next. One case shows what can go wrong; it says nothing about how often.
+
+- **The case.** The chemist ran the page on their own spectra of trans-p-coumaric acid in
+  CD3OD: 7 13C peaks (171.0, 161.1, 146.6, 131.1, 127.2, 116.8, 115.5 ppm) and 4 1H peaks
+  with integrals (7.59/1, 7.43/2, 6.79/1.95, 6.27/1). There was no DEPT, HSQC or HMBC, and no
+  groups were confirmed. The PubChem search (queried 2026-12-26) had 1,389 rows, and 1,087
+  candidates after cleaning. The chemist identified the compound by hand: Wikipedia lists only
+  the coumaric acids for C9H8O3, and NMRium predictions picked out the matching one.
+- **Rerun.** The page's downloaded record was run through the web build's engine
+  (`build/web`, built 2026-12-26) under Node, with the shipped 13C table, as the page ranks.
+  It reproduced the page's result exactly.
+
+| Input | Rank of p-coumaric acid | Candidates active / back-burnered |
+|---|---|---|
+| As entered (13C and 1H) | 56 of 1,087 | 1,059 / 28 |
+| The same without the 1H list | 56 of 1,087 | 1,059 / 28 |
+| With DEPT-135 and DEPT-90 added | **2 of 1,087** | 511 / 576 |
+
+- **The DEPT lists added** follow from the true structure: each 13C peak gets the hydrogen count
+  of the carbon ARISE paired with it in p-coumaric acid's own 13C score (CH at 146.6, 131.1,
+  116.8 and 115.5; no hydrogen at 171.0, 161.1 and 127.2). So it is an ideal DEPT, like the
+  benchmark's, and an upper bound on what a real DEPT would give.
+- **Stereo.** PubChem's connectivity SMILES has no stereo, so trans (CID 637542), cis and
+  unspecified p-coumaric acid are one structure here (CID 322 is kept). ARISE cannot tell cis
+  from trans on these inputs.
+
+**What it shows:**
+- **The 1H list was not used for ranking.** Removing it changes nothing: ARISE reads a 1D 1H
+  only for group suggestions.
+- **Without DEPT, many structures fit 7 peaks.** With DEPT, 576 candidates go to the back
+  burner and p-coumaric acid moves to 2nd. The one left above it is CID 139242667
+  (`C1=CC(=CO)C=CC(=C1)C(=O)O`), with a 13C score of 1.04 against its 1.91.
+- **Its 13C fit is middling.** The largest gaps between observed and predicted shifts:
+  - the C=O, +2.8 ppm;
+  - the CH= next to the ring, +2.6 ppm;
+  - the ring carbon carrying the side chain, +1.8 ppm.
+
+  Whether the CD3OD solvent explains part of this is not measured.
+- **None of the 55 candidates ranked above it as entered is a long-known compound.** All have
+  PubChem CIDs above 14 million; p-coumaric acid is CID 322. A low CID is not a measure of how
+  well known a compound is. The CIDs only hint that a "known compound" signal could help.
+
+**Next, per the chemist's plan (2026-12-26):**
+- scoring the 1D 1H list itself;
+- multiplicity as input, used as a per-candidate check;
+- known-compound evidence, starting with COCONUT.
