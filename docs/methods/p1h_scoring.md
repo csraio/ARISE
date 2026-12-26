@@ -204,4 +204,29 @@ is measured, not assumed.
 
 ## Changes
 
-None yet.
+**Details fixed while building the score and the report (2026-12-26), before any score or rank
+was computed.** The method left these points open. None was chosen by looking at a result.
+
+- **Which leftover peaks are unknown.** Section 2.3 says "in order of cost", but every leftover
+  peak costs the same, `cap`. So the order is fewest hydrogens first: the rounded integral, or 1
+  without one. Ties go by list order. This lets the candidate's heteroatom hydrogens cover as
+  many peaks as they can.
+- **The integral term counts only peaks that hold a group.** A leftover peak is already counted
+  as unknown or unexplained, so it is left out of the term rather than counted twice.
+- **A group without a 1H prediction costs one expected error** (`unknown`, 1), as in the HSQC
+  score. It neither helps nor sinks the candidate.
+- **Hydrogen counts.** A group's hydrogens are ARISE's own counts on its carbons.
+  `tests/chem/reference_test.cpp` checks these against RDKit (section 6).
+  `ScoreProtons.TheGroupsCarryEveryHydrogenOnCarbon` checks that the groups carry every hydrogen
+  on carbon.
+- **The reader-window rule (section 3) covers the 1D 1H list too.** A list with a shift outside
+  `io::kMinProtonShift` to `kMaxProtonShift` is left out, as the page would refuse it.
+- **The HSQC description (section 4).** The tuning half's choice of v and variant is carried
+  over unchanged to the HSQC base: 13C + 2 × HSQC (B2) against the same plus v × 1H.
+- **The secondary set's rebuilt 1H list** has one peak per distinct 1H shift, not one per carbon
+  group. Its integral is the number of hydrogens on the carbons at that shift.
+  - Equivalent carbons share a shift, so this is one peak per group, except where two groups
+    have the same listed shift. A real spectrum would show those as one peak.
+  - Its tables are P4's secondary tables: two-fold, nmrshiftdb2 only.
+  - A record whose structure is in its 1H table's training half is dropped, as in P4.
+  - It is ranked with BMRB's chosen v and variant.

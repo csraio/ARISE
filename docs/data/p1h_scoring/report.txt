@@ -1,0 +1,51 @@
+# Commit a0d47f2c714dfd29160a095f2a7861626e9239f4, run 51987210081, ref refs/pull/89/merge, dry formulas 0.
+Running main() from /home/runner/work/ARISE/ARISE/build/release/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = *ProtonScoreRanking
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CarbonFitReference
+[ RUN      ] CarbonFitReference.DISABLED_ProtonScoreRanking
+[ 1H score, BMRB ] 694 cases; ranked 548 (290 tuning, 258 held out); not ranked: 6 no 13C list, 0 no HSQC list, 0 no 1H list, 0 structure not read, 131 formula without a snapshot, 3 a list outside the reader windows, 6 true structure not among the cleaned candidates; 0 ranked with several true candidates
+[ 1H score, BMRB ] tuning half (odd):
+  carbon-fit tier alone: 290 records: median 712, 90th percentile 3931, worst 14099; first 0, top 10 4
+  13C alone: 290 records: median 23, 90th percentile 278, worst 3208; first 40, top 10 115
+  1H alone, I1 O1: 290 records: median 22, 90th percentile 364, worst 4503; first 25, top 10 107
+  1H alone, I1 O2: 290 records: median 33, 90th percentile 427, worst 5245; first 13, top 10 84
+  1H alone, I2 O1: 290 records: median 15, 90th percentile 328, worst 4758; first 38, top 10 127
+  1H alone, I2 O2: 290 records: median 21, 90th percentile 420, worst 5504; first 24, top 10 108
+  13C + 0.5 x 1H, I2 O1: 290 records: median 16, 90th percentile 198, worst 3445; first 44, top 10 135
+  13C + 1 x 1H, I2 O1: 290 records: median 13, 90th percentile 206, worst 3667; first 46, top 10 135
+  13C + 2 x 1H, I2 O1: 290 records: median 11, 90th percentile 241, worst 3982; first 52, top 10 142
+  13C + 0.5 x 1H, I2 O2: 290 records: median 16, 90th percentile 195, worst 3630; first 37, top 10 131
+  13C + 1 x 1H, I2 O2: 290 records: median 14, 90th percentile 197, worst 3997; first 40, top 10 135
+  13C + 2 x 1H, I2 O2: 290 records: median 13, 90th percentile 201, worst 4501; first 38, top 10 139
+  13C + 0.5 x 1H, I1 O1: 290 records: median 17, 90th percentile 199, worst 3366; first 41, top 10 124
+  13C + 1 x 1H, I1 O1: 290 records: median 16, 90th percentile 223, worst 3545; first 44, top 10 130
+  13C + 2 x 1H, I1 O1: 290 records: median 14, 90th percentile 257, worst 3823; first 44, top 10 134
+  13C + 0.5 x 1H, I1 O2: 290 records: median 17, 90th percentile 196, worst 3550; first 34, top 10 125
+  13C + 1 x 1H, I1 O2: 290 records: median 16, 90th percentile 195, worst 3880; first 36, top 10 126
+  13C + 2 x 1H, I1 O2: 290 records: median 17, 90th percentile 193, worst 4332; first 34, top 10 126
+[ 1H score, BMRB ] chosen on the tuning half: 13C + 2 x 1H, I2 O1
+[ 1H score, BMRB ] held-out half (even):
+  carbon-fit tier alone: 258 records: median 552, 90th percentile 3255, worst 7872; first 0, top 10 7
+  13C alone: 258 records: median 21, 90th percentile 406, worst 4890; first 30, top 10 103
+  1H alone, I2 O1: 258 records: median 16, 90th percentile 260, worst 4894; first 35, top 10 108
+  13C + 2 x 1H, I2 O1: 258 records: median 15, 90th percentile 181, worst 4891; first 45, top 10 118
+  13C + 2 x HSQC, B2: 258 records: median 15, 90th percentile 162, worst 4890; first 36, top 10 113
+  13C + 2 x HSQC, B2 + 2 x 1H, I2 O1: 258 records: median 13, 90th percentile 120, worst 4890; first 37, top 10 112
+  H1, 13C alone -> 13C + 2 x 1H, I2 O1: 156 better, 26 same, 76 worse (sign test p = 1.6e-07)
+  H2 (mid-ranks), carbon-fit tier alone -> 1H alone, I2 O1: 236 better, 0 same, 22 worse (sign test p = 1.9e-46)
+  described, 13C + 2 x HSQC, B2 -> 13C + 2 x HSQC, B2 + 2 x 1H, I2 O1: 126 better, 41 same, 91 worse (sign test p = 0.021)
+[ 1H score, P2b rebuilt 1H ] 217 of 894 P2b records ranked; not ranked: 628 no 1H record, 49 a carbon with hydrogens without a 1H shift, 0 structure in the 1H table's training half
+  carbon-fit tier alone: 217 records: median 917, 90th percentile 3327, worst 10062; first 0, top 10 2
+  13C alone: 217 records: median 12, 90th percentile 161, worst 452; first 42, top 10 100
+  1H alone, I2 O1: 217 records: median 14, 90th percentile 254, worst 1276; first 29, top 10 90
+  13C + 2 x 1H, I2 O1: 217 records: median 6, 90th percentile 92, worst 786; first 56, top 10 131
+  13C alone -> 13C + 2 x 1H, I2 O1: 122 better, 32 same, 63 worse (sign test p = 1.7e-05)
+  (mid-ranks) tier alone -> 1H alone, I2 O1: 213 better, 0 same, 4 worse (sign test p = 8.7e-58)
+[       OK ] CarbonFitReference.DISABLED_ProtonScoreRanking (117687 ms)
+[----------] 1 test from CarbonFitReference (117687 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (117687 ms total)
+[  PASSED  ] 1 test.

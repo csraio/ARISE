@@ -1074,3 +1074,108 @@ build next. One case shows what can go wrong; it says nothing about how often.
 - scoring the 1D 1H list itself;
 - multiplicity as input, used as a per-candidate check;
 - known-compound evidence, starting with COCONUT.
+
+## The 1D 1H score: ranking with 13C and the 1D 1H spectrum (2026-12-26)
+
+The method was fixed beforehand: `docs/methods/p1h_scoring.md`. Its rules were committed in
+`e5a7493` (PR #88) before any 1D 1H score was computed. The details settled while building are
+listed in its Changes section, committed with the code before any rank.
+
+**The runs.** Before the real run, the report ran only in counts-only mode (run 51985758600).
+The real run is **51987210081** (`.github/workflows/p1h-ranking.yml`, label `run-p1h-ranking`
+on PR #89, branch `feat/1h-score`, commit `5e1433d`; the report took 118 s). It used snapshot
+release `pubchem-snapshots-2026-12-10`. The report and every case's ranks are in
+`docs/data/p1h_scoring/`.
+
+**Cases.**
+- **Ranked:** 548 BMRB cases, 290 tuning (odd entries) and 258 held out (even entries).
+- **Left out:**
+  - 131 whose formula has no snapshot;
+  - 6 without a 13C list;
+  - 6 whose true structure is not among the cleaned candidates;
+  - 3 with a list outside the reader windows. P4 C2 ranked these 3, but this method leaves them
+    out, as P5 did.
+- **Tables:** as shipped (P4 C2), built without BMRB structures.
+- **13C peaks:** without types.
+- **The 1H lists:** every BMRB 1D 1H list as listed, with integrals rounded.
+
+**Reading the tables below.** Ranks are worst case. Each cell gives the median, 90th percentile
+and worst rank; then how many were ranked first; then how many were in the top 10. The variants
+are I1 (integrals ignored) or I2 (integrals used), and O1 (no offset) or O2 (a fitted per-sample
+1H offset).
+
+**Tuning half (290 cases):**
+
+| Ordering | I1 O1 | I1 O2 | I2 O1 | I2 O2 |
+|---|---|---|---|---|
+| 1H alone | 22 / 364 / 4503; 25; 107 | 33 / 427 / 5245; 13; 84 | 15 / 328 / 4758; 38; 127 | 21 / 420 / 5504; 24; 108 |
+| 13C + 0.5 × 1H | 17 / 199 / 3366; 41; 124 | 17 / 196 / 3550; 34; 125 | 16 / 198 / 3445; 44; 135 | 16 / 195 / 3630; 37; 131 |
+| 13C + 1 × 1H | 16 / 223 / 3545; 44; 130 | 16 / 195 / 3880; 36; 126 | 13 / 206 / 3667; 46; 135 | 14 / 197 / 3997; 40; 135 |
+| 13C + 2 × 1H | 14 / 257 / 3823; 44; 134 | 17 / 193 / 4332; 34; 126 | **11 / 241 / 3982; 52; 142** | 13 / 201 / 4501; 38; 139 |
+
+For comparison, on the same tuning half 13C alone gives 23 / 278 / 3208; 40; 115, and the
+carbon-fit tier alone 712 / 3931 / 14099; 0; 4.
+
+**The choice.** The rule (lowest median, then more ranked first) chooses **13C + 2 × 1H, I2 O1**:
+integrals used, no offset. v = 2 is the largest weight the grid allowed, so a larger weight
+was not tried. This is the same situation as the HSQC weight in P4 (`docs/future_work.md`,
+item 1).
+
+**Held-out half (258 cases), scored once with that choice:**
+
+| Ordering | Median / 90th pct / worst; first; top 10 |
+|---|---|
+| Carbon-fit tier alone | 552 / 3255 / 7872; 0; 7 |
+| 13C alone | 21 / 406 / 4890; 30; 103 |
+| 1H alone, I2 O1 | 16 / 260 / 4894; 35; 108 |
+| **13C + 2 × 1H, I2 O1** | **15 / 181 / 4891; 45; 118** |
+| *Described:* 13C + 2 × HSQC, B2 (the page today, without HMBC) | 15 / 162 / 4890; 36; 113 |
+| *Described:* 13C + 2 × HSQC, B2 + 2 × 1H, I2 O1 | 13 / 120 / 4890; 37; 112 |
+
+**Hypotheses.** Each is tested with a two-sided exact sign test on the paired counts, ties
+dropped.
+- **H1** (13C + 1H ranks better than 13C alone): **holds.**
+  - The median goes from 21 to 15, ranked first from 30 to 45, the top 10 from 103 to 118, and
+    the 90th percentile from 406 to 181.
+  - Case by case: 156 better, 26 the same, 76 worse (p = 1.6 × 10⁻⁷).
+- **H2** (the 1H score alone carries information of its own, with mid-ranks): **holds.** Tier
+  alone → 1H alone: 236 better, 0 the same, 22 worse (p = 1.9 × 10⁻⁴⁶).
+
+**Described, not tested by the method:**
+- **With an HSQC as well, the 1D 1H still adds something.** 13C + 2 × HSQC → plus 2 × 1H gives
+  median 15 → 13 and 90th percentile 162 → 120, with first and top 10 about the same.
+  Case by case: 126 better, 41 the same, 91 worse (p = 0.021).
+- **The secondary set: 217 P2b records with a 1H list rebuilt from their assignments.** Of the
+  894 records, 628 have no 1H record and 49 have a carbon with hydrogens but no 1H shift. Tables
+  are two-fold, nmrshiftdb2 only, with BMRB's choice.
+  - 13C alone: 12 / 161 / 452; 42; 100.
+  - 1H alone: 14 / 254 / 1276; 29; 90.
+  - 13C + 2 × 1H: 6 / 92 / 786; 56; 131.
+  - 13C alone → combined: 122 better, 32 the same, 63 worse (p = 1.7 × 10⁻⁵).
+  - A rebuilt list has no overlaps or impurities, so this is an upper bound.
+
+**Seen in the results, not tested by the method:**
+- **The integrals help.** I2 beats I1 at every weight on the tuning half. The 1H-alone median
+  falls from 22 to 15, and ranked first rises from 25 to 38.
+- **The per-sample offset does not help.** O2 is worse than O1 throughout, most clearly for 1H
+  alone (median 33 against 22). One likely reason, not checked here: a 1H list has few peaks, so
+  the median of its pairs' differences is noisy and can move a correct candidate away from its
+  own peaks.
+- **On these cases, a 1D 1H with integrals does about as much as an HSQC.** 13C + 1H has the
+  same median as 13C + HSQC (15), more ranked first (45 against 36) and a slightly longer tail
+  (90th percentile 181 against 162). A 1D 1H is the spectrum a chemist almost always has.
+- **The tail.** The worst case stays near 4,890 in every ordering: a case that 13C and 1H both
+  rank badly.
+
+**Limits** (the method's section 8):
+- BMRB's samples are mostly metabolites in D2O.
+- The held-out half was seen in P4 and P5, though never with this score.
+- v = 2 is the grid edge.
+- BMRB's 1H lists are assigned peak lists, not a chemist's raw peak pick.
+
+**Source:** `CarbonFitReference.DISABLED_ProtonScoreRanking`
+(`tests/filter/carbon_fit_reference_test.cpp`). To rerun it, dispatch `p1h-ranking.yml`, or add
+the `run-p1h-ranking` label to a PR. Locally, with the release unpacked:
+
+    ARISE_SNAPSHOT_DIR=<dir> ARISE_P1H_OUT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
+      --gtest_also_run_disabled_tests --gtest_filter='*ProtonScoreRanking'

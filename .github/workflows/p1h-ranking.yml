@@ -1,0 +1,95 @@
+name: 1H score ranking (by hand)
+
+# The 1D 1H score (docs/methods/p1h_scoring.md): ranks BMRB's cases among their formula's PubChem
+# candidates by 13C alone, by the 1D 1H score alone, and by both, and describes the same on P2b
+# records with a rebuilt 1H list. Started by hand only: "Run workflow" on GitHub
+# (`gh workflow run p1h-ranking.yml`), or a label on a pull request (`run-p1h-counts` for the
+# counts-only run, `run-p1h-ranking` for the real one), so it never runs on an ordinary pull
+# request push or blocks CI. Its report is uploaded as an artifact and reaches main only through a
+# normal pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_formulas:
+        description: "Counts only, over the first N BMRB formulas (0 = the real run)"
+        required: false
+        default: "0"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p1h-ranking
+  cancel-in-progress: false
+
+jobs:
+  ranking:
+    name: rank BMRB cases with 13C and the 1D 1H
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'run-p1h-counts' ||
+      github.event.label.name == 'run-p1h-ranking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the PubChem snapshot release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download pubchem-snapshots-2026-12-10 --repo "$GITHUB_REPOSITORY" --dir snap
+          ls snap | wc -l
+
+      - name: Check and unpack the snapshots
+        working-directory: snap
+        run: |
+          set -eu
+          sha256sum -c --quiet SHA256SUMS
+          mkdir gz csv
+          for tar in pubchem-snapshots-*.tar; do
+            tar -xf "$tar" -C gz
+          done
+          for gz in gz/*.csv.gz; do
+            name="$(basename "$gz" .gz)"
+            gunzip -c "$gz" > "csv/$name"
+          done
+          awk -F '\t' '!/^#/ { print $5 "  csv/" $1 ".csv" }' pubchem-snapshots-manifest.tsv \
+            > csv.sha256
+          sha256sum -c --quiet csv.sha256
+          echo "$(wc -l < csv.sha256) answers checked against the manifest"
+
+      - name: Build the tests (release)
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target arise_filter_tests
+
+      - name: Rank
+        env:
+          ARISE_SNAPSHOT_DIR: snap
+          ARISE_P1H_OUT_DIR: report
+          # The counts-only label ranks every formula (more than BMRB has) but prints counts
+          # only.
+          ARISE_P1H_DRY_FORMULAS: ${{ inputs.dry_formulas || (github.event.label.name == 'run-p1h-counts' && '100000') || '0' }}
+        run: |
+          set -eu
+          mkdir report
+          {
+            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF, dry formulas $ARISE_P1H_DRY_FORMULAS."
+            build/release/tests/filter/arise_filter_tests --gtest_also_run_disabled_tests \
+              --gtest_filter='*ProtonScoreRanking'
+          } > report/report.txt 2>&1 || status=$?
+          cat report/report.txt
+          exit "${status:-0}"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p1h-ranking
+          path: report/
+          if-no-files-found: error
+          retention-days: 30
