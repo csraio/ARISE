@@ -24,7 +24,8 @@ struct BmrbPeak {
     std::string list;  // "1H", "13C", "DEPT135", "DEPT90", "HSQC" or "HMBC"
     std::optional<double> h_shift;
     std::optional<double> c_shift;
-    std::string phase;  // "positive", "negative" or "-"
+    std::string phase;               // "positive", "negative" or "-"
+    std::optional<double> integral;  // as BMRB lists it; empty when it lists none
     std::vector<std::size_t> h_atoms;
     std::vector<std::size_t> c_atoms;
 };
@@ -165,6 +166,7 @@ inline std::vector<BmrbCase> read_cases() {
             .h_shift = shift(fields[4], line),
             .c_shift = shift(fields[5], line),
             .phase = std::string{fields[6]},
+            .integral = shift(fields[7], line),
             .h_atoms = atoms(fields[8], atom_count, line),
             .c_atoms = atoms(fields[9], atom_count, line),
         });

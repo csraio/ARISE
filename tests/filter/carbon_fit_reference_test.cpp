@@ -26,6 +26,7 @@
 #include "arise/io/pubchem.hpp"
 #include "arise/predict/hmbc_score.hpp"
 #include "arise/predict/hsqc_score.hpp"
+#include "arise/predict/proton_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
 #include "benchmark_fixtures.hpp"
@@ -34,6 +35,7 @@
 #include "nmrexp_fixture.hpp"
 #include "nmrshiftdb_hmbc.hpp"
 #include "reference_fixtures.hpp"
+#include "test_molecules.hpp"
 
 #include <gtest/gtest.h>
 
@@ -3498,6 +3500,774 @@ TEST(CarbonFitReference, P5LeavesOutListsOutsideTheReaderWindows) {
     EXPECT_FALSE(inside_reader_windows(carbon(20.0), {peak(h_high + 0.5, 20.0)}, fine));
     EXPECT_FALSE(inside_reader_windows(carbon(20.0), fine, {peak(1.0, c_low - 0.5)}));
     EXPECT_FALSE(inside_reader_windows(carbon(20.0), fine, {peak(h_low - 0.5, 20.0)}));
+#endif
+}
+
+// ---- The 1D 1H score's ranking (docs/methods/p1h_scoring.md) ------------------------------
+
+#ifndef __EMSCRIPTEN__
+// The method's four 1H variants, by index: integrals ignored (I1) or used (I2), and no offset
+// (O1) or a fitted one (O2).
+constexpr std::array<const char*, 4> kP1hVariants = {"I1 O1", "I1 O2", "I2 O1", "I2 O2"};
+
+arise::predict::ProtonScoreOptions p1h_options(std::size_t variant) {
+    arise::predict::ProtonScoreOptions options;
+    options.use_integrals = variant >= 2;
+    options.fit_offset = variant % 2 == 1;
+    return options;
+}
+
+// What the 1H ranking orders a candidate by after its carbon-fit tier: its 13C score, its HSQC
+// score (B2) and its 1H score under each variant.
+struct P1hKey {
+    int tier = 0;
+    double carbon = 0;
+    double hsqc = 0;
+    std::array<double, 4> proton{};
+};
+
+// One ordering: the tier, then carbon x 13C + hsqc x HSQC + proton x the 1H score of `variant`.
+struct P1hOrdering {
+    std::string name;
+    double carbon = 0;
+    double hsqc = 0;
+    double proton = 0;
+    std::size_t variant = 0;
+};
+
+constexpr std::size_t kP1hTierAlone = 0;
+constexpr std::size_t kP1hCarbonAlone = 1;
+constexpr std::size_t kP1hProtonAlone = 2;  // + the variant
+constexpr std::size_t kP1hFirstCombined = 6;
+constexpr std::size_t kP1hCombined = 12;
+constexpr std::size_t kP1hHsqcBase = kP1hFirstCombined + kP1hCombined;  // 13C + 2 x HSQC, B2
+constexpr std::size_t kP1hFirstWithHsqc = kP1hHsqcBase + 1;
+// The combined grid in the order the choice breaks ties: I2 before I1, then O1 before O2,
+// then the smaller v.
+constexpr std::array<std::size_t, 4> kP1hVariantOrder = {2, 3, 0, 1};
+constexpr std::array<std::pair<double, const char*>, 3> kP1hWeights = {
+    std::pair{0.5, "0.5"},
+    std::pair{1.0, "1"},
+    std::pair{2.0, "2"},
+};
+
+// The method's orderings: the tier alone, 13C alone, the 1H score alone under each variant,
+// 13C + v x 1H over the grid (in the choice's tie-break order), then, as a description,
+// 13C + 2 x HSQC (B2) and that plus v x 1H over the same grid.
+std::vector<P1hOrdering> p1h_orderings() {
+    std::vector<P1hOrdering> orderings = {
+        {.name = "carbon-fit tier alone", .carbon = 0, .hsqc = 0, .proton = 0, .variant = 0},
+        {.name = "13C alone", .carbon = 1, .hsqc = 0, .proton = 0, .variant = 0},
+    };
+    for (std::size_t variant = 0; variant < kP1hVariants.size(); ++variant) {
+        orderings.push_back({
+            .name = std::string{"1H alone, "} + kP1hVariants[variant],
+            .carbon = 0,
+            .hsqc = 0,
+            .proton = 1,
+            .variant = variant,
+        });
+    }
+    const auto grid = [&](double hsqc, const std::string& base) {
+        for (const auto variant : kP1hVariantOrder) {
+            for (const auto& [v, label] : kP1hWeights) {
+                orderings.push_back({
+                    .name = base + " + " + label + " x 1H, " + kP1hVariants[variant],
+                    .carbon = 1,
+                    .hsqc = hsqc,
+                    .proton = v,
+                    .variant = variant,
+                });
+            }
+        }
+    };
+    grid(0, "13C");
+    orderings.push_back(
+        {.name = "13C + 2 x HSQC, B2", .carbon = 1, .hsqc = 2, .proton = 0, .variant = 0});
+    grid(2, "13C + 2 x HSQC, B2");
+    return orderings;
+}
+
+std::pair<int, double> p1h_sort_key(const P1hKey& key, const P1hOrdering& ordering) {
+    return {key.tier, (ordering.carbon * key.carbon) + (ordering.hsqc * key.hsqc) +
+                          (ordering.proton * key.proton[ordering.variant])};
+}
+
+// The true structure's rank, as P5 ranks it: of its candidates (`truth`) the one ordered last
+// stands for it; each candidate ordered before it counts a place, and each tied with it a whole
+// place (worst case) or half a place (`mid`).
+double p1h_rank(const std::vector<P1hKey>& keys, const std::vector<std::size_t>& truth,
+                const P1hOrdering& ordering, bool mid) {
+    std::size_t mine = truth.front();
+    for (const auto i : truth) {
+        mine = p1h_sort_key(keys[i], ordering) > p1h_sort_key(keys[mine], ordering) ? i : mine;
+    }
+    const auto me = p1h_sort_key(keys[mine], ordering);
+    double rank = 1;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (i == mine) {
+            continue;
+        }
+        const auto other = p1h_sort_key(keys[i], ordering);
+        if (other < me) {
+            rank += 1;
+        } else if (other == me) {
+            rank += mid ? 0.5 : 1.0;
+        }
+    }
+    return rank;
+}
+
+// A BMRB case ready to rank: what P4 part C ranks, plus its 1D 1H peaks.
+struct ProtonCase {
+    HsqcCase spectra;
+    std::vector<arise::io::ObservedPeak> protons;
+};
+
+struct ProtonSkips {
+    CaseSkips p4;
+    std::size_t no_proton_list = 0;
+    std::size_t outside_windows = 0;
+};
+
+// The case's 1D 1H peaks, each with its listed integral.
+std::vector<arise::io::ObservedPeak> listed_protons(const arise::test::BmrbCase& one) {
+    std::vector<arise::io::ObservedPeak> peaks;
+    for (const auto& peak : one.list("1H")) {
+        if (peak.h_shift) {
+            peaks.push_back({.shift = arise::core::Ppm{*peak.h_shift}, .integral = peak.integral});
+        }
+    }
+    return peaks;
+}
+
+bool protons_inside_reader_windows(const std::vector<arise::io::ObservedPeak>& peaks) {
+    return std::all_of(peaks.begin(), peaks.end(), [](const arise::io::ObservedPeak& peak) {
+        return peak.shift.value() >= arise::io::kMinProtonShift.value() &&
+               peak.shift.value() <= arise::io::kMaxProtonShift.value();
+    });
+}
+
+std::optional<ProtonCase> bmrb_proton_case(const arise::test::BmrbCase& one,
+                                           const std::set<std::string, std::less<>>& formulas,
+                                           ProtonSkips& skips) {
+    auto spectra = hsqc_case(one, formulas, skips.p4);
+    if (!spectra) {
+        return std::nullopt;
+    }
+    auto protons = listed_protons(one);
+    if (protons.empty()) {
+        ++skips.no_proton_list;
+        return std::nullopt;
+    }
+    if (!inside_reader_windows(spectra->carbon, spectra->hsqc, {}) ||
+        !protons_inside_reader_windows(protons)) {
+        ++skips.outside_windows;
+        return std::nullopt;
+    }
+    return ProtonCase{.spectra = std::move(*spectra), .protons = std::move(protons)};
+}
+
+// One candidate's key. The 1H scores share the 13C score's equivalence classes and one set of
+// 1H predictions.
+P1hKey p1h_key(const arise::chem::Molecule& molecule, const std::vector<CarbonAssignment>& carbon,
+               const std::vector<arise::io::CorrelationPeak>& hsqc,
+               const std::vector<arise::io::ObservedPeak>& protons, const ScoringTables& tables) {
+    const double cap = arise::predict::ScoreOptions{}.cap;
+    P1hKey key{.tier = 0, .carbon = cap, .hsqc = cap, .proton = {cap, cap, cap, cap}};
+    const arise::chem::Perception perception{molecule};
+    const auto fit = arise::filter::check_carbon_fit(molecule, perception, carbon);
+    if (!fit) {
+        ADD_FAILURE() << fit.error().message;
+        return key;
+    }
+    key.tier = static_cast<int>(fit.value().verdict.tier);
+    const auto& classes = fit.value().most_classes;
+    key.carbon = score_or_cap(
+        arise::predict::score_carbons(molecule, perception, classes, carbon, *tables.carbon), cap);
+    if (!hsqc.empty()) {
+        arise::predict::HsqcScoreOptions options;
+        options.fit_carbon_offset = true;  // B2
+        key.hsqc = score_or_cap(arise::predict::score_hsqc(molecule, perception, classes, hsqc,
+                                                           *tables.carbon, *tables.proton, options),
+                                cap);
+    }
+    const auto predictions = arise::predict::predict_carbon_shifts(
+        molecule, perception, *tables.proton, arise::predict::ProtonScoreOptions{}.predict);
+    for (std::size_t variant = 0; variant < key.proton.size(); ++variant) {
+        key.proton[variant] =
+            score_or_cap(arise::predict::score_protons(molecule, classes, predictions, protons,
+                                                       p1h_options(variant)),
+                         cap);
+    }
+    return key;
+}
+
+// One ranked case: worst-case ranks under every ordering, and H2's mid-ranks (the tier alone,
+// then the 1H score alone under each variant).
+struct ProtonCaseRanks {
+    std::string id;
+    bool tuning = false;
+    std::string formula;
+    std::size_t candidates = 0;
+    std::size_t peaks = 0;
+    std::size_t with_integral = 0;
+    std::vector<std::size_t> ranks;
+    std::array<double, 5> mid{};
+};
+
+ProtonCaseRanks ranks_of(const std::vector<P1hKey>& keys, const std::vector<std::size_t>& truth,
+                         const std::vector<P1hOrdering>& orderings) {
+    ProtonCaseRanks ranked;
+    ranked.candidates = keys.size();
+    for (const auto& ordering : orderings) {
+        ranked.ranks.push_back(static_cast<std::size_t>(p1h_rank(keys, truth, ordering, false)));
+    }
+    ranked.mid[0] = p1h_rank(keys, truth, orderings[kP1hTierAlone], true);
+    for (std::size_t variant = 0; variant < kP1hVariants.size(); ++variant) {
+        ranked.mid[1 + variant] = p1h_rank(keys, truth, orderings[kP1hProtonAlone + variant], true);
+    }
+    return ranked;
+}
+
+std::optional<ProtonCaseRanks> rank_proton_case(
+    const ProtonCase& one, const std::vector<Candidate>& candidates,
+    const std::vector<std::vector<std::uint64_t>>& structures, const ScoringTables& tables,
+    const std::vector<P1hOrdering>& orderings, ProtonSkips& skips) {
+    std::vector<P1hKey> keys;
+    std::vector<std::size_t> truth;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].composition != one.spectra.composition) {
+            continue;
+        }
+        if (structures[i] == one.spectra.structure) {
+            truth.push_back(keys.size());
+        }
+        keys.push_back(p1h_key(candidates[i].molecule, one.spectra.carbon, one.spectra.hsqc,
+                               one.protons, tables));
+    }
+    if (truth.empty()) {
+        ++skips.p4.truth_missing;
+        return std::nullopt;
+    }
+    skips.p4.several_truths += truth.size() > 1 ? 1U : 0U;
+    auto ranked = ranks_of(keys, truth, orderings);
+    ranked.id = one.spectra.id;
+    ranked.tuning = one.spectra.tuning;
+    ranked.formula = one.spectra.formula;
+    ranked.peaks = one.protons.size();
+    ranked.with_integral = static_cast<std::size_t>(
+        std::count_if(one.protons.begin(), one.protons.end(),
+                      [](const arise::io::ObservedPeak& p) { return p.integral.has_value(); }));
+    return ranked;
+}
+
+// Ranks every case, formula by formula, reading each snapshot answer once; with a
+// `formula_limit`, only that many formulas.
+std::vector<ProtonCaseRanks> rank_proton_cases(const std::vector<ProtonCase>& cases,
+                                               const std::string& dir, const ScoringTables& tables,
+                                               const std::vector<P1hOrdering>& orderings,
+                                               std::size_t formula_limit, ProtonSkips& skips) {
+    std::map<std::string, std::vector<const ProtonCase*>, std::less<>> by_formula;
+    for (const auto& one : cases) {
+        by_formula[one.spectra.formula].push_back(&one);
+    }
+    std::vector<ProtonCaseRanks> ranked;
+    std::size_t done = 0;
+    for (const auto& [formula, mine] : by_formula) {
+        if (formula_limit > 0 && done++ >= formula_limit) {
+            break;
+        }
+        std::string path = dir;
+        path.append("/csv/").append(formula).append(".csv");
+        const auto csv = read_text_file(path);
+        EXPECT_FALSE(csv.empty()) << "no snapshot answer for " << formula;
+        const auto candidates = imported_candidates(csv);
+        std::vector<std::vector<std::uint64_t>> structures;
+        structures.reserve(candidates.size());
+        for (const auto& candidate : candidates) {
+            structures.push_back(structure_of(candidate.molecule));
+        }
+        for (const auto* one : mine) {
+            auto ranks = rank_proton_case(*one, candidates, structures, tables, orderings, skips);
+            if (ranks) {
+                ranked.push_back(std::move(*ranks));
+            }
+        }
+    }
+    return ranked;
+}
+
+// The combined ordering the tuning half chooses (the method's rule): the lowest median rank,
+// then more ranked first, then the earliest listed (I2 before I1, O1 before O2, smaller v).
+std::size_t chosen_p1h_ordering(const std::vector<ProtonCaseRanks>& cases) {
+    std::size_t best = kP1hFirstCombined;
+    std::pair<std::size_t, long long> best_key{};
+    for (std::size_t i = kP1hFirstCombined; i < kP1hFirstCombined + kP1hCombined; ++i) {
+        const auto [median, first] = median_and_first(ranks_under(cases, true, i));
+        const std::pair<std::size_t, long long> key{median, -static_cast<long long>(first)};
+        if (i == kP1hFirstCombined || key < best_key) {
+            best = i;
+            best_key = key;
+        }
+    }
+    return best;
+}
+
+std::vector<double> p1h_mid_ranks(const std::vector<ProtonCaseRanks>& cases, bool tuning,
+                                  std::size_t which) {
+    std::vector<double> ranks;
+    for (const auto& one : cases) {
+        if (one.tuning == tuning) {
+            ranks.push_back(one.mid[which]);
+        }
+    }
+    return ranks;
+}
+
+void write_proton_case_ranks(const std::vector<ProtonCaseRanks>& cases,
+                             const std::vector<P1hOrdering>& orderings, const std::string& path) {
+    std::ofstream out(path);
+    out << "# The 1D 1H score's ranking on BMRB: the true structure's worst-case rank per case and "
+           "ordering, then H2's mid-ranks (docs/methods/p1h_scoring.md).\n"
+           "case\thalf\tformula\tcandidates\t1H peaks\twith an integral";
+    for (const auto& ordering : orderings) {
+        out << '\t' << ordering.name;
+    }
+    out << "\tmid-rank: carbon-fit tier alone";
+    for (const auto* variant : kP1hVariants) {
+        out << "\tmid-rank: 1H alone, " << variant;
+    }
+    out << '\n';
+    for (const auto& one : cases) {
+        out << one.id << '\t' << (one.tuning ? "tuning" : "held-out") << '\t' << one.formula << '\t'
+            << one.candidates << '\t' << one.peaks << '\t' << one.with_integral;
+        for (const auto rank : one.ranks) {
+            out << '\t' << rank;
+        }
+        for (const auto rank : one.mid) {
+            out << '\t' << rank;
+        }
+        out << '\n';
+    }
+    EXPECT_TRUE(out.good()) << path;
+}
+
+void print_proton_results(const std::vector<ProtonCaseRanks>& ranked,
+                          const std::vector<P1hOrdering>& orderings, std::size_t chosen) {
+    std::cout << "[ 1H score, BMRB ] tuning half (odd):\n";
+    for (std::size_t i = 0; i < kP1hFirstCombined + kP1hCombined; ++i) {
+        std::cout << "  " << orderings[i].name << ": " << rank_summary(ranks_under(ranked, true, i))
+                  << "\n";
+    }
+    const std::size_t variant = orderings[chosen].variant;
+    const std::size_t alone = kP1hProtonAlone + variant;
+    const std::size_t with_hsqc = kP1hFirstWithHsqc + (chosen - kP1hFirstCombined);
+    std::cout << "[ 1H score, BMRB ] chosen on the tuning half: " << orderings[chosen].name
+              << "\n[ 1H score, BMRB ] held-out half (even):\n";
+    for (const auto i : {kP1hTierAlone, kP1hCarbonAlone, alone, chosen, kP1hHsqcBase, with_hsqc}) {
+        std::cout << "  " << orderings[i].name << ": "
+                  << rank_summary(ranks_under(ranked, false, i)) << "\n";
+    }
+    std::cout << "  H1, 13C alone -> " << orderings[chosen].name << ": "
+              << paired_with_p(ranks_under(ranked, false, kP1hCarbonAlone),
+                               ranks_under(ranked, false, chosen))
+              << "\n  H2 (mid-ranks), carbon-fit tier alone -> " << orderings[alone].name << ": "
+              << paired_with_p(p1h_mid_ranks(ranked, false, 0),
+                               p1h_mid_ranks(ranked, false, 1 + variant))
+              << "\n  described, " << orderings[kP1hHsqcBase].name << " -> "
+              << orderings[with_hsqc].name << ": "
+              << paired_with_p(ranks_under(ranked, false, kP1hHsqcBase),
+                               ranks_under(ranked, false, with_hsqc))
+              << "\n";
+}
+
+// The secondary set's 1D 1H list: one peak per distinct 1H shift of the record's carbons with
+// hydrogens, with their hydrogens as its integral; none when one of them has no 1H shift.
+std::optional<std::vector<arise::io::ObservedPeak>> rebuilt_protons(
+    const arise::chem::Molecule& molecule, const arise::tools::ShiftRecord& proton) {
+    std::map<double, int> hydrogens;
+    for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+        if (molecule.atoms()[atom].element != arise::chem::Element::C ||
+            molecule.hydrogen_count(atom) == 0) {
+            continue;
+        }
+        const auto h = proton.shifts[atom];
+        if (!h) {
+            return std::nullopt;
+        }
+        hydrogens[*h] += molecule.hydrogen_count(atom);
+    }
+    std::vector<arise::io::ObservedPeak> peaks;
+    peaks.reserve(hydrogens.size());
+    for (const auto& [shift, count] : hydrogens) {
+        peaks.push_back({.shift = arise::core::Ppm{shift}, .integral = static_cast<double>(count)});
+    }
+    return peaks;
+}
+
+// One P2b record's ranks under `used` (with H2's mid-ranks under its first and third), or none
+// (counted in `skips`) when it cannot be ranked.
+std::optional<ProtonCaseRanks> rank_proton_secondary(
+    const BenchmarkRecord& record,
+    const std::map<long long, const arise::tools::ShiftRecord*>& protons,
+    const std::array<Trained, 2>& carbon_tables, const std::array<Trained, 2>& proton_tables,
+    const std::vector<P1hOrdering>& used, SecondarySkips& skips) {
+    const auto& match = record.match;
+    const auto found = protons.find(match.record->id);
+    if (found == protons.end() || found->second->smiles != match.record->smiles) {
+        ++skips.no_proton_record;
+        return std::nullopt;
+    }
+    const auto peaks = rebuilt_protons(match.molecule, *found->second);
+    if (!peaks || peaks->empty()) {
+        ++skips.partly_assigned;
+        return std::nullopt;
+    }
+    const auto half = static_cast<std::size_t>(1 - (match.record->id % 2));
+    if (proton_tables[half].structures.contains(structure_of(match.molecule))) {
+        ++skips.seen_in_training;
+        return std::nullopt;
+    }
+    const ScoringTables tables{
+        .carbon = &carbon_tables[half].table,
+        .proton = &proton_tables[half].table,
+    };
+    const auto carbon = without_dept(match.peaks);
+    std::vector<P1hKey> keys;
+    std::vector<std::size_t> truth;
+    for (const auto& candidate : *record.candidates) {
+        if (candidate.composition != match.truth->composition) {
+            continue;
+        }
+        if (candidate.smiles == match.truth->smiles) {
+            truth.push_back(keys.size());
+        }
+        keys.push_back(p1h_key(candidate.molecule, carbon, {}, *peaks, tables));
+    }
+    EXPECT_FALSE(truth.empty()) << match.truth->smiles;
+    if (truth.empty()) {
+        return std::nullopt;
+    }
+    auto ranks = ranks_of(keys, truth, used);
+    ranks.mid = {
+        p1h_rank(keys, truth, used[0], true),
+        p1h_rank(keys, truth, used[2], true),
+    };
+    return ranks;
+}
+
+void print_proton_secondary(const std::vector<ProtonCaseRanks>& ranked,
+                            const std::vector<P1hOrdering>& used) {
+    std::array<std::vector<std::size_t>, 4> ranks;
+    std::array<std::vector<double>, 2> mid;
+    for (const auto& one : ranked) {
+        for (std::size_t i = 0; i < ranks.size(); ++i) {
+            ranks[i].push_back(one.ranks[i]);
+        }
+        mid[0].push_back(one.mid[0]);
+        mid[1].push_back(one.mid[1]);
+    }
+    for (std::size_t i = 0; i < used.size(); ++i) {
+        std::cout << "  " << used[i].name << ": " << rank_summary(ranks[i]) << "\n";
+    }
+    std::cout << "  13C alone -> " << used[3].name << ": " << paired_with_p(ranks[1], ranks[3])
+              << "\n  (mid-ranks) tier alone -> " << used[2].name << ": "
+              << paired_with_p(mid[0], mid[1]) << "\n";
+}
+
+// The secondary set (a description): P2b records with a rebuilt 1D 1H list, two-fold tables as
+// P4's secondary set, ranked with BMRB's chosen variant and weight.
+void run_proton_secondary(const std::vector<P1hOrdering>& orderings, std::size_t chosen, bool dry) {
+    const std::array<Trained, 2> carbon_tables = {train_on(0), train_on(1)};
+    std::size_t unused = 0;
+    const std::array<Trained, 2> proton_tables = {
+        train_from(proton_records(), 0, {}, unused),
+        train_from(proton_records(), 1, {}, unused),
+    };
+    std::map<std::string, std::vector<Candidate>, std::less<>> by_formula;
+    for (const auto& [formula, section] : benchmark_sections()) {
+        by_formula.emplace(formula, cleaned_candidates(section));
+    }
+    Skipped skipped;
+    const auto records = benchmark_records(by_formula, carbon_tables, skipped);
+    const auto protons = by_id(proton_records());
+    const std::vector<P1hOrdering> used = {
+        orderings[kP1hTierAlone],
+        orderings[kP1hCarbonAlone],
+        orderings[kP1hProtonAlone + orderings[chosen].variant],
+        orderings[chosen],
+    };
+    SecondarySkips skips;
+    std::vector<ProtonCaseRanks> ranked;
+    for (const auto& record : records) {
+        auto ranks =
+            rank_proton_secondary(record, protons, carbon_tables, proton_tables, used, skips);
+        if (ranks) {
+            ranked.push_back(std::move(*ranks));
+        }
+    }
+    std::cout << "[ 1H score, P2b rebuilt 1H ] " << ranked.size() << " of " << records.size()
+              << " P2b records ranked; not ranked: " << skips.no_proton_record << " no 1H record, "
+              << skips.partly_assigned << " a carbon with hydrogens without a 1H shift, "
+              << skips.seen_in_training << " structure in the 1H table's training half\n";
+    ASSERT_FALSE(ranked.empty());
+    if (!dry) {
+        print_proton_secondary(ranked, used);
+    }
+}
+
+// BMRB: P4 part C2's cases and tables (the 13C extract filled from the NMRexp labels, and the 1H
+// table, both without BMRB structures), with each case's 1D 1H list. Returns the choice.
+std::size_t run_bmrb_protons(const std::string& dir,
+                             const std::set<std::string, std::less<>>& formulas, std::size_t dry) {
+    const auto& all = arise::test::bmrb_cases();
+    const auto excluded = bmrb_structures(all);
+    std::size_t unused = 0;
+    const auto base = train_from(extract_records(), std::nullopt, excluded, unused);
+    const auto filler = train_from(nmrexp_label_records(), std::nullopt, excluded, unused);
+    const auto carbon = base.table.filled_from(filler.table);
+    const auto proton = train_from(proton_records(), std::nullopt, excluded, unused);
+    ProtonSkips skips;
+    std::vector<ProtonCase> cases;
+    for (const auto& one : all) {
+        auto ready = bmrb_proton_case(one, formulas, skips);
+        if (ready) {
+            cases.push_back(std::move(*ready));
+        }
+    }
+    const auto orderings = p1h_orderings();
+    const auto ranked = rank_proton_cases(cases, dir, {.carbon = &carbon, .proton = &proton.table},
+                                          orderings, dry, skips);
+    const auto tuning = static_cast<std::size_t>(std::count_if(
+        ranked.begin(), ranked.end(), [](const ProtonCaseRanks& c) { return c.tuning; }));
+    std::cout << "[ 1H score, BMRB ] " << all.size() << " cases; ranked " << ranked.size() << " ("
+              << tuning << " tuning, " << ranked.size() - tuning
+              << " held out); not ranked: " << skips.p4.no_carbon_list << " no 13C list, "
+              << skips.p4.no_hsqc_list << " no HSQC list, " << skips.no_proton_list
+              << " no 1H list, " << skips.p4.unreadable << " structure not read, "
+              << skips.p4.no_snapshot << " formula without a snapshot, " << skips.outside_windows
+              << " a list outside the reader windows, " << skips.p4.truth_missing
+              << " true structure not among the cleaned candidates; " << skips.p4.several_truths
+              << " ranked with several true candidates\n";
+    if (dry > 0) {
+        return kP1hFirstCombined;
+    }
+    EXPECT_GT(tuning, 0U);
+    EXPECT_GT(ranked.size(), tuning);
+    if (tuning == 0 || ranked.size() == tuning) {
+        return kP1hFirstCombined;
+    }
+    if (const char* out = std::getenv("ARISE_P1H_OUT_DIR")) {  // NOLINT(concurrency-mt-unsafe)
+        write_proton_case_ranks(ranked, orderings, std::string{out} + "/bmrb_cases.tsv");
+    }
+    const auto chosen = chosen_p1h_ordering(ranked);
+    print_proton_results(ranked, orderings, chosen);
+    return chosen;
+}
+#endif
+
+// A report, not a check (docs/methods/p1h_scoring.md, every detail fixed before any result):
+// the true structure's rank among its formula's PubChem candidates (snapshot release
+// pubchem-snapshots-2026-12-10), ordered by the carbon-fit tier, then 13C alone, the 1D 1H score
+// alone, or 13C + v x 1H; v and the variant are chosen on BMRB's odd half and scored once on its
+// even half. Also described: the same with 13C + 2 x HSQC as the base, and P2b records with a
+// rebuilt 1H list. Needs the unpacked release: ARISE_SNAPSHOT_DIR=<dir> (see
+// .github/workflows/p1h-ranking.yml), skipped without it. ARISE_P1H_OUT_DIR=<dir> also writes
+// every BMRB case's ranks; ARISE_P1H_DRY_FORMULAS=<n> ranks the first n BMRB formulas and prints
+// counts only.
+TEST(CarbonFitReference, DISABLED_ProtonScoreRanking) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the snapshot release";
+#else
+    const char* dir_text = std::getenv("ARISE_SNAPSHOT_DIR");  // NOLINT(concurrency-mt-unsafe)
+    if (dir_text == nullptr) {
+        GTEST_SKIP() << "set ARISE_SNAPSHOT_DIR to the unpacked snapshot release";
+    }
+    const std::string dir{dir_text};
+    const auto formulas = snapshot_formulas(dir);
+    ASSERT_FALSE(formulas.empty()) << "no manifest in " << dir;
+    const std::size_t dry = env_count("ARISE_P1H_DRY_FORMULAS");
+    const auto chosen = run_bmrb_protons(dir, formulas, dry);
+    run_proton_secondary(p1h_orderings(), chosen, dry > 0);
+#endif
+}
+
+// ---- The 1D 1H ranking, checks of its helpers (docs/methods/p1h_scoring.md) ----------------
+
+// The orderings are the method's: the tier alone, 13C alone, 1H alone under each variant, the
+// 12-setting grid in the choice's tie-break order (I2 before I1, O1 before O2, smaller v), then
+// the described HSQC base and its grid.
+#ifndef __EMSCRIPTEN__
+void expect_p1h_names(const std::vector<P1hOrdering>& orderings) {
+    const std::vector<std::pair<std::size_t, std::string_view>> expected = {
+        {kP1hTierAlone, "carbon-fit tier alone"},
+        {kP1hCarbonAlone, "13C alone"},
+        {kP1hProtonAlone + 3, "1H alone, I2 O2"},
+        {kP1hFirstCombined, "13C + 0.5 x 1H, I2 O1"},
+        {kP1hFirstCombined + 2, "13C + 2 x 1H, I2 O1"},
+        {kP1hFirstCombined + 3, "13C + 0.5 x 1H, I2 O2"},
+        {kP1hFirstCombined + 6, "13C + 0.5 x 1H, I1 O1"},
+        {kP1hFirstCombined + 11, "13C + 2 x 1H, I1 O2"},
+        {kP1hHsqcBase, "13C + 2 x HSQC, B2"},
+        {kP1hFirstWithHsqc, "13C + 2 x HSQC, B2 + 0.5 x 1H, I2 O1"},
+    };
+    for (const auto& [index, name] : expected) {
+        EXPECT_EQ(orderings[index].name, name) << "ordering " << index;
+    }
+}
+
+// Each HSQC-based setting repeats the plain grid's weight and variant, with 2 x HSQC added.
+void expect_p1h_hsqc_grid(const std::vector<P1hOrdering>& orderings) {
+    for (std::size_t i = 0; i < kP1hCombined; ++i) {
+        const auto& plain = orderings[kP1hFirstCombined + i];
+        const auto& with_hsqc = orderings[kP1hFirstWithHsqc + i];
+        EXPECT_EQ(plain.hsqc, 0.0);
+        EXPECT_EQ(with_hsqc.hsqc, 2.0);
+        EXPECT_EQ(plain.proton, with_hsqc.proton);
+        EXPECT_EQ(plain.variant, with_hsqc.variant);
+    }
+}
+#endif
+
+TEST(CarbonFitReference, P1hOrderingsAreTheMethodsGrid) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto orderings = p1h_orderings();
+    ASSERT_EQ(orderings.size(), kP1hFirstWithHsqc + kP1hCombined);
+    expect_p1h_names(orderings);
+    expect_p1h_hsqc_grid(orderings);
+#endif
+}
+
+// Variant v uses integrals from index 2 (I2) and the offset at odd indices (O2).
+TEST(CarbonFitReference, P1hVariantsAreTheMethods) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    EXPECT_EQ(kP1hVariants, (std::array<const char*, 4>{"I1 O1", "I1 O2", "I2 O1", "I2 O2"}));
+    EXPECT_FALSE(p1h_options(0).use_integrals);
+    EXPECT_FALSE(p1h_options(0).fit_offset);
+    EXPECT_FALSE(p1h_options(1).use_integrals);
+    EXPECT_TRUE(p1h_options(1).fit_offset);
+    EXPECT_TRUE(p1h_options(2).use_integrals);
+    EXPECT_FALSE(p1h_options(2).fit_offset);
+    EXPECT_TRUE(p1h_options(3).use_integrals);
+    EXPECT_TRUE(p1h_options(3).fit_offset);
+#endif
+}
+
+// Worst case counts ties against the truth; mid-ranks count them half; the tier comes first.
+TEST(CarbonFitReference, P1hRanksWorstCaseOrMidRankWithinTheTier) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto orderings = p1h_orderings();
+    const auto& alone = orderings[kP1hProtonAlone];
+    const std::vector<P1hKey> keys = {
+        {.tier = 0, .carbon = 0, .hsqc = 0, .proton = {1.0, 0, 0, 0}},  // the truth
+        {.tier = 0, .carbon = 0, .hsqc = 0, .proton = {1.0, 0, 0, 0}},  // tied
+        {.tier = 0, .carbon = 0, .hsqc = 0, .proton = {0.5, 0, 0, 0}},  // ahead
+        {.tier = 1, .carbon = 0, .hsqc = 0, .proton = {0.0, 0, 0, 0}},  // a worse tier
+    };
+    EXPECT_EQ(p1h_rank(keys, {0}, alone, false), 3.0);
+    EXPECT_EQ(p1h_rank(keys, {0}, alone, true), 2.5);
+    EXPECT_EQ(p1h_rank(keys, {0}, orderings[kP1hTierAlone], false), 3.0);
+#endif
+}
+
+// The choice: the lowest tuning median, then more ranked first, then the earliest listed.
+TEST(CarbonFitReference, P1hChoosesByMedianThenFirstThenListOrder) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto with_ranks = [](bool tuning, std::size_t at, std::size_t rank) {
+        ProtonCaseRanks one;
+        one.tuning = tuning;
+        one.ranks.assign(kP1hFirstWithHsqc + kP1hCombined, 5);
+        one.ranks[at] = rank;
+        return one;
+    };
+    // Every combined ordering ties at median 5: the first listed wins.
+    EXPECT_EQ(chosen_p1h_ordering({with_ranks(true, 0, 5)}), kP1hFirstCombined);
+    // A lower median wins wherever it is listed.
+    EXPECT_EQ(chosen_p1h_ordering({with_ranks(true, kP1hFirstCombined + 7, 2)}),
+              kP1hFirstCombined + 7);
+    // The held-out half never decides.
+    EXPECT_EQ(
+        chosen_p1h_ordering({with_ranks(true, 0, 5), with_ranks(false, kP1hFirstCombined + 7, 1)}),
+        kP1hFirstCombined);
+    // Equal medians: more ranked first wins.
+    const std::vector<ProtonCaseRanks> three = {
+        with_ranks(true, 0, 5),
+        with_ranks(true, 0, 5),
+        with_ranks(true, kP1hFirstCombined + 4, 1),
+    };
+    EXPECT_EQ(chosen_p1h_ordering(three), kP1hFirstCombined + 4);
+#endif
+}
+
+// The secondary set's rebuilt 1H list: one peak per distinct shift, its integral the hydrogens
+// of the carbons at that shift; none when a carbon with hydrogens has no 1H shift.
+#ifndef __EMSCRIPTEN__
+// Toluene's 1H record for the rebuild check: 2 ppm on the methyl, 7 ppm on every ring CH.
+arise::tools::ShiftRecord toluene_protons(const arise::chem::Molecule& molecule) {
+    arise::tools::ShiftRecord record;
+    record.shifts.assign(molecule.atoms().size(), std::nullopt);
+    for (std::size_t atom = 0; atom < molecule.atoms().size(); ++atom) {
+        const int hydrogens = molecule.hydrogen_count(atom);
+        if (hydrogens > 0) {
+            record.shifts[atom] = hydrogens == 3 ? 2.0 : 7.0;
+        }
+    }
+    return record;
+}
+#endif
+
+TEST(CarbonFitReference, P1hRebuildsA1hListFromAssignedShifts) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto toluene = arise::chem::parse_smiles(arise::test::compound_smiles("Toluene"));
+    ASSERT_TRUE(toluene);
+    const auto& molecule = toluene.value();
+    auto record = toluene_protons(molecule);
+    const auto peaks = rebuilt_protons(molecule, record);
+    ASSERT_TRUE(peaks);
+    const std::vector<arise::io::ObservedPeak> expected = {
+        {.shift = arise::core::Ppm{2.0}, .integral = 3.0},
+        {.shift = arise::core::Ppm{7.0}, .integral = 5.0},
+    };
+    EXPECT_EQ(*peaks, expected);
+    const auto ring_ch = std::find_if(record.shifts.begin(), record.shifts.end(),
+                                      [](const auto& shift) { return shift == 7.0; });
+    ASSERT_NE(ring_ch, record.shifts.end());
+    *ring_ch = std::nullopt;
+    EXPECT_FALSE(rebuilt_protons(molecule, record));
+#endif
+}
+
+// The BMRB fixture reads each 1H peak's integral: the counts the method's status gives
+// (2,287 whole, 553 fractional and 1,007 without, of 3,847).
+TEST(CarbonFitReference, P1hBmrbIntegralsAreReadAsListed) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    std::size_t peaks = 0;
+    std::size_t whole = 0;
+    std::size_t fractional = 0;
+    for (const auto& one : arise::test::bmrb_cases()) {
+        for (const auto& peak : one.list("1H")) {
+            ++peaks;
+            if (peak.integral) {
+                (std::floor(*peak.integral) == *peak.integral ? whole : fractional) += 1;
+            }
+        }
+    }
+    EXPECT_EQ(peaks, 3847U);
+    EXPECT_EQ(whole, 2287U);
+    EXPECT_EQ(fractional, 553U);
 #endif
 }
 
