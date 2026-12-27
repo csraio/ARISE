@@ -1179,3 +1179,115 @@ the `run-p1h-ranking` label to a PR. Locally, with the release unpacked:
 
     ARISE_SNAPSHOT_DIR=<dir> ARISE_P1H_OUT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
       --gtest_also_run_disabled_tests --gtest_filter='*ProtonScoreRanking'
+
+## The 1D 1H score on top of the page's full key (2026-12-26)
+
+The method was fixed beforehand: `docs/methods/p1h_full_key.md` (PR #90). Its Changes 1 and 2
+were committed with the code (PR #91, commit `22e2633`) before any rank was computed.
+
+**No confirmation set.** On 2026-12-26 BMRB had no metabolomics entry with a 1D 1H and an HSQC
+list that the extract (2026-11-05) lacks (method Changes 1). So, as fixed beforehand, the
+held-out half is reported below as a **description, not a confirmation**. That half's ranks
+with 13C + 2 × HSQC + 2 × 1H had already been published (the section above).
+
+**The runs.**
+- Counts only: run 52032065940.
+- The real run: **52033340725** (`.github/workflows/p1h-ranking.yml`, label
+  `run-p1h-full-ranking` on PR #91, branch `feat/p1h-full-key`, commit `22e2633`). It used
+  snapshot release `pubchem-snapshots-2026-12-10`.
+- The report and every case's ranks are in `docs/data/p1h_full_key/`.
+
+**Cases.** The same 548 BMRB cases as the section above: 290 tuning (73 of them with an HMBC
+list) and 258 held out (70 with one). No HMBC list was dropped for the reader windows. The tables
+and every other rule are also as above.
+
+**Orderings.**
+- **The base** is the page's key: 13C + 2 × HSQC (B2) + ½ × HMBC (four-bond cost ½).
+- **The candidates** are the base + v × 1H (integrals used, no offset), for v = 0.5, 1, 2 and 4.
+- Ranks are worst case. Each cell gives the median, 90th percentile and worst rank; then how
+  many were ranked first; then how many were in the top 10.
+
+**Tuning half (290 cases):**
+
+| Ordering | Median / 90th pct / worst; first; top 10 |
+|---|---|
+| Base | 13 / 131 / 1117; 58; 139 |
+| Base + 0.5 × 1H | 12 / 128 / 987; 63; 136 |
+| Base + 1 × 1H | 12 / 137 / 1044; 62; 141 |
+| Base + 2 × 1H | 13 / 141 / 1122; 60; 136 |
+| **Base + 4 × 1H** | **11 / 169 / 1554; 57; 141** |
+
+**The choice.** The rule (lowest median, then more ranked first, then the smaller v) chooses
+**v = 4**, the largest weight in the grid. Its median is lowest, but its 90th percentile and
+worst rank are the worst of the five, and it ranks fewer cases first than the base. On the tuning
+half, base → base + 4 × 1H is 129 better, 56 the same, 105 worse (p = 0.13).
+
+**Held-out half (258 cases), scored once with v = 4.** All three rows compare the base with the
+base + 4 × 1H. Each paired test is a two-sided exact sign test, ties dropped.
+
+| Cases | Base | Base + 4 × 1H | Better / same / worse (p) |
+|---|---|---|---|
+| All 258 | 14 / 162 / 4890; 37; 118 | 13 / 139 / 4890; 43; 119 | 119 / 38 / 101 (p = 0.25) |
+| 70 with an HMBC list | 11 / 224 / 913; 14; 34 | 13 / 139 / 927; 14; 31 | 26 / 11 / 33 (p = 0.43) |
+| 188 without one | 15 / 152 / 4890; 23; 84 | 12 / 157 / 4890; 29; 88 | 93 / 27 / 68 (p = 0.058) |
+
+**H3 (the base + v × 1H ranks better than the base), as a description: not supported.**
+- The median moves from 14 to 13, the 90th percentile from 162 to 139, and ranked first from
+  37 to 43.
+- Case by case the change is not significant (p = 0.25). That is weaker than the earlier
+  description without HMBC and with v = 2 (126 better, 91 worse, p = 0.021, the section above).
+- **Where there is an HMBC list,** the 1H adds nothing visible: the median goes from 11 to 13,
+  with 26 cases better and 33 worse.
+- **Where there is no HMBC list,** the trend favours the 1H (median 15 → 12, 93 better, 68 worse),
+  but it does not reach the 5% level (p = 0.058).
+
+**Seen in the results, not tested by the method:**
+- **The weight is not well determined.** On the tuning half the five orderings are close (medians
+  11 to 13). v = 4 wins on the median alone, while v = 0.5 has the best 90th percentile, worst
+  rank and ranked-first count. The rule was fixed beforehand and is kept, but a different
+  tie-break would have chosen differently.
+- **Once HSQC and HMBC are in the key, a 1D 1H adds little on these cases.** Without an HSQC,
+  13C + 1H clearly beats 13C alone (the section above, H1, p = 1.6 × 10⁻⁷). The 1H list and the
+  HSQC largely carry the same information: the 1H shifts of carbons with hydrogens.
+
+**What follows (the method's section 5).** The page waits for the chemist's decision. Nothing in
+the engine or the page changes in this PR.
+
+**Limits:** as in the section above. In addition:
+- the held-out half is not blind;
+- only about a quarter of the cases have an HMBC list;
+- v = 4 is again the grid edge.
+
+**Source:** `CarbonFitReference.DISABLED_ProtonScoreFullKey`
+(`tests/filter/carbon_fit_reference_test.cpp`). To rerun it, add the `run-p1h-full-ranking`
+label to a PR, or dispatch `p1h-ranking.yml` with `report: full-key`. Locally, with the release
+unpacked:
+
+    ARISE_SNAPSHOT_DIR=<dir> ARISE_P1H_OUT_DIR=<dir> build/release/tests/filter/arise_filter_tests \
+      --gtest_also_run_disabled_tests --gtest_filter='*ProtonScoreFullKey'
+
+## Scoring time with the 1D 1H: BMRB bmse000050 (2026-12-26)
+
+The method is `docs/methods/p1h_full_key.md` section 6, with `benchmark_real_case.md`
+Changes 1.
+- **The case:** the real benchmark case (C11H12N2O2, BMRB bmse000050 sample 1). Its search has
+  12,317 PubChem rows and 11,056 candidates. Its lists have 13 HSQC and 7 HMBC cross peaks, and
+  7 1D 1H peaks.
+- **The run:** CI run **52032059188**, job "benchmark (300 ms guard)", PR #91, commit `22e2633`
+  (merge ref `1661505`). There were 5 runs after one warm-up.
+- **The numbers:** medians in ms, native, then WebAssembly under Node.
+- **The scenarios:** "worst" scores every candidate (DEPT types only), "typical" adds the true
+  structure's confirmed groups, and "no-dept" uses no DEPT types.
+
+| Scenario (candidates scored) | 13C + HSQC + HMBC | 1H alone | 13C + HSQC + HMBC + 1H |
+|---|---|---|---|
+| worst (11,056) | 463.4 / 606.3 | 115.4 / 145.0 | 578.1 / 752.1 |
+| typical (85) | 3.5 / 4.4 | 0.9 / 1.1 | 4.4 / 5.6 |
+| no-dept (11,056) | 469.7 / 621.6 | 114.3 / 142.8 | 584.1 / 764.5 |
+
+- **The 1H score adds about a quarter** to the full scoring time: about 115 ms natively and
+  145 ms in WebAssembly with 11,056 candidates. That is a third of the HSQC stage's time.
+- **The full time was already over the 0.3 s budget** with every candidate scored, and the 1H
+  makes the gap larger. That question stays with the parked two-level scoring
+  (`docs/future_work.md`, item 3). No guard was added.
+- **In the typical scenario,** all four scores together take under 6 ms.
