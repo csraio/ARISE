@@ -115,4 +115,39 @@ with the parked two-level scoring.
 
 ## Changes
 
-None yet.
+1. **Option (a) gives no cases, so the method falls back to (b)** (counted 2026-12-26, before
+   any ranking).
+   - **What "fresh" was to mean.** An entry is fresh if BMRB's `Original_release_date` (in
+     the entry's `entry_information` frame) is after 2026-11-05, the day the extract was built.
+     It must also pass the builder's rule.
+   - **The count.** The builder's first filter is the API query
+     `https://api.bmrb.io/v2/search/get_all_values_for_tag/Spectral_peak_list.Experiment_name?database=metabolomics`.
+     Of its entries, those that list a "1D 1H" and an HSQC are the builder's candidates. On
+     2026-12-26 they were 1,009 entries, the same set, entry for entry, as the extract's 1,009.
+     So no fresh entry can pass the rule, whatever its release date.
+   - **The newest candidates.** In the extract, the newest candidate was first released on
+     2020-04-13. The 1,682 metabolomics entries with peak lists added since then (bmse011001
+     onward, first released from 2020-09-15) all list only a "1D 1H" spectrum. Entry bmse011001
+     is titled "NMR quality control of fragment libraries for screening".
+   - **What follows.** The full-key result on the held-out half is reported as a
+     **description, not a confirmation**, as section 3 says. H3 is reported with its sign test,
+     but the test is on cases already seen by `p1h_scoring.md`'s held-out step. The page then
+     waits for the chemist's decision. An independent confirmation needs new data with 13C,
+     HSQC and 1D 1H, for example from NP-MRD, under its own method file.
+2. **How the ranking is run** (fixed 2026-12-26, before any rank was computed).
+   - **Cases.** These are `p1h_scoring.md`'s BMRB cases, with the same rules and tables. A case
+     uses its HMBC list when it has one and every cross peak lies inside the reader windows. A
+     case whose HMBC list falls outside them is still ranked, without the HMBC term, and is
+     counted in the report. That is what a chemist would see after removing the list.
+   - **The page's key** is computed as the page computes it (`key_of` in
+     `src/pipeline/pipeline.cpp`): 13C + 2 × HSQC (B2) + ½ × the HMBC score (four-bond cost
+     ½), the HMBC term only when the candidate has an HMBC score. A candidate whose 13C or HSQC
+     score fails gets the cap for both and the test fails, as in P5 part C.
+   - **Code and run.** The report is the test `CarbonFitReference.DISABLED_ProtonScoreFullKey`
+     in `tests/filter/carbon_fit_reference_test.cpp`. It runs on GitHub Actions in
+     `.github/workflows/p1h-ranking.yml` with the PR labels `run-p1h-full-counts` (counts only)
+     and `run-p1h-full-ranking`. It writes every case's ranks to `full_key_cases.tsv`.
+   - **Output order.** The report prints the tuning half (all five orderings and the choice),
+     then the held-out half. Each half shows all cases, then those with and without an HMBC
+     list: the base, the base + v × 1H, and the paired better/same/worse counts with the sign
+     test.

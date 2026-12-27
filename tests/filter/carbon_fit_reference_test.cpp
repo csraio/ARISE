@@ -4093,6 +4093,375 @@ TEST(CarbonFitReference, DISABLED_ProtonScoreRanking) {
 #endif
 }
 
+// ---- The 1D 1H score on top of the page's full key (docs/methods/p1h_full_key.md) -----------
+
+#ifndef __EMSCRIPTEN__
+// The page's key (src/pipeline/pipeline.cpp): 13C + 2 x HSQC (B2) + 0.5 x HMBC, the HMBC scored
+// with a four-bond cost of 0.5; and p1h_scoring.md's chosen 1H variant.
+constexpr double kFullKeyHmbcWeight = 0.5;
+constexpr double kFullKeyFourBond = 0.5;
+constexpr std::size_t kFullKeyVariant = 2;  // I2 O1
+constexpr std::array<std::pair<double, const char*>, 4> kFullKeyWeights = {
+    std::pair{0.5, "0.5"},
+    std::pair{1.0, "1"},
+    std::pair{2.0, "2"},
+    std::pair{4.0, "4"},
+};
+constexpr std::size_t kFullKeyBase = 0;
+
+// The page's key from a candidate's scores; the HMBC term only when it has an HMBC score.
+double full_key_base(double carbon, double hsqc, std::optional<double> hmbc) {
+    return carbon + (kBaseHsqcWeight * hsqc) + (kFullKeyHmbcWeight * hmbc.value_or(0.0));
+}
+
+// The method's orderings, as P1hOrderings over a P1hKey whose `carbon` holds the page's whole
+// key and whose 1H score of kFullKeyVariant is the candidate's: the key alone, then the key +
+// v x 1H for each v, smaller v first.
+std::vector<P1hOrdering> full_key_orderings() {
+    const std::string base = "13C + 2 x HSQC + 0.5 x HMBC";
+    std::vector<P1hOrdering> orderings = {
+        {.name = base, .carbon = 1, .hsqc = 0, .proton = 0, .variant = kFullKeyVariant},
+    };
+    for (const auto& [v, label] : kFullKeyWeights) {
+        orderings.push_back({
+            .name = base + " + " + label + " x 1H, " + kP1hVariants[kFullKeyVariant],
+            .carbon = 1,
+            .hsqc = 0,
+            .proton = v,
+            .variant = kFullKeyVariant,
+        });
+    }
+    return orderings;
+}
+
+// A case ready to rank: the 1H ranking's case, plus its HMBC cross peaks' partners (empty when
+// the case has no HMBC list it can use).
+struct FullKeyCase {
+    ProtonCase proton;
+    std::vector<arise::hmbc::CrossPeakPartners> partners;
+};
+
+struct FullKeySkips {
+    ProtonSkips p1h;
+    std::size_t hmbc_outside_windows = 0;  // ranked without its HMBC list
+};
+
+std::optional<FullKeyCase> full_key_case(const arise::test::BmrbCase& one,
+                                         const std::set<std::string, std::less<>>& formulas,
+                                         FullKeySkips& skips) {
+    auto proton = bmrb_proton_case(one, formulas, skips.p1h);
+    if (!proton) {
+        return std::nullopt;
+    }
+    FullKeyCase ready{.proton = std::move(*proton), .partners = {}};
+    const auto hmbc = listed_cross_peaks(one, "HMBC");
+    if (hmbc.empty()) {
+        return ready;
+    }
+    if (!inside_reader_windows({}, {}, hmbc)) {
+        ++skips.hmbc_outside_windows;
+        return ready;
+    }
+    auto partners =
+        arise::hmbc::find_partners(hmbc, ready.proton.spectra.hsqc, ready.proton.spectra.carbon);
+    if (!partners) {
+        ADD_FAILURE() << one.entry << ": " << partners.error().message;
+        return std::nullopt;
+    }
+    ready.partners = std::move(partners).value();
+    return ready;
+}
+
+// One candidate's key: the page's key in `carbon` and its 1H score in `proton[kFullKeyVariant]`.
+P1hKey full_key(const arise::chem::Molecule& molecule, const FullKeyCase& one,
+                const ScoringTables& tables) {
+    const double cap = arise::predict::ScoreOptions{}.cap;
+    P1hKey key{.tier = 0, .carbon = cap * (1 + kBaseHsqcWeight), .hsqc = 0, .proton = {}};
+    key.proton.fill(cap);
+    const auto& spectra = one.proton.spectra;
+    const arise::chem::Perception perception{molecule};
+    const auto fit = arise::filter::check_carbon_fit(molecule, perception, spectra.carbon);
+    if (!fit) {
+        ADD_FAILURE() << fit.error().message;
+        return key;
+    }
+    key.tier = static_cast<int>(fit.value().verdict.tier);
+    const auto& classes = fit.value().most_classes;
+    const auto carbon = arise::predict::score_carbons(molecule, perception, classes, spectra.carbon,
+                                                      *tables.carbon);
+    arise::predict::HsqcScoreOptions options;
+    options.fit_carbon_offset = true;  // B2
+    const auto hsqc = arise::predict::score_hsqc(molecule, perception, classes, spectra.hsqc,
+                                                 *tables.carbon, *tables.proton, options);
+    if (!carbon || !hsqc) {
+        ADD_FAILURE() << spectra.id << ": a 13C or HSQC score failed";
+        return key;
+    }
+    std::optional<double> hmbc;
+    if (!one.partners.empty()) {
+        arise::predict::HmbcScoreOptions hmbc_options;
+        hmbc_options.four_bond = kFullKeyFourBond;
+        const auto scored = arise::predict::score_hmbc(molecule, carbon.value(), hsqc.value(),
+                                                       one.partners, hmbc_options);
+        if (!scored) {
+            ADD_FAILURE() << spectra.id << ": " << scored.error().message;
+        } else {
+            hmbc = scored.value().score;
+        }
+    }
+    key.carbon = full_key_base(carbon.value().score, hsqc.value().score, hmbc);
+    const auto predictions = arise::predict::predict_carbon_shifts(
+        molecule, perception, *tables.proton, arise::predict::ProtonScoreOptions{}.predict);
+    key.proton[kFullKeyVariant] = score_or_cap(
+        arise::predict::score_protons(molecule, classes, predictions, one.proton.protons,
+                                      p1h_options(kFullKeyVariant)),
+        cap);
+    return key;
+}
+
+// One ranked case: worst-case ranks under every ordering of full_key_orderings().
+struct FullKeyCaseRanks {
+    std::string id;
+    bool tuning = false;
+    std::string formula;
+    std::size_t candidates = 0;
+    bool hmbc = false;  // whether the case has an HMBC list it uses
+    std::vector<std::size_t> ranks;
+};
+
+std::optional<FullKeyCaseRanks> rank_full_key_case(
+    const FullKeyCase& one, const std::vector<Candidate>& candidates,
+    const std::vector<std::vector<std::uint64_t>>& structures, const ScoringTables& tables,
+    const std::vector<P1hOrdering>& orderings, FullKeySkips& skips) {
+    const auto& spectra = one.proton.spectra;
+    std::vector<P1hKey> keys;
+    std::vector<std::size_t> truth;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].composition != spectra.composition) {
+            continue;
+        }
+        if (structures[i] == spectra.structure) {
+            truth.push_back(keys.size());
+        }
+        keys.push_back(full_key(candidates[i].molecule, one, tables));
+    }
+    if (truth.empty()) {
+        ++skips.p1h.p4.truth_missing;
+        return std::nullopt;
+    }
+    skips.p1h.p4.several_truths += truth.size() > 1 ? 1U : 0U;
+    FullKeyCaseRanks ranked{
+        .id = spectra.id,
+        .tuning = spectra.tuning,
+        .formula = spectra.formula,
+        .candidates = keys.size(),
+        .hmbc = !one.partners.empty(),
+        .ranks = {},
+    };
+    for (const auto& ordering : orderings) {
+        ranked.ranks.push_back(static_cast<std::size_t>(p1h_rank(keys, truth, ordering, false)));
+    }
+    return ranked;
+}
+
+// Ranks every case, formula by formula, reading each snapshot answer once; with a
+// `formula_limit`, only that many formulas.
+std::vector<FullKeyCaseRanks> rank_full_key_cases(const std::vector<FullKeyCase>& cases,
+                                                  const std::string& dir,
+                                                  const ScoringTables& tables,
+                                                  const std::vector<P1hOrdering>& orderings,
+                                                  std::size_t formula_limit, FullKeySkips& skips) {
+    std::map<std::string, std::vector<const FullKeyCase*>, std::less<>> by_formula;
+    for (const auto& one : cases) {
+        by_formula[one.proton.spectra.formula].push_back(&one);
+    }
+    std::vector<FullKeyCaseRanks> ranked;
+    std::size_t done = 0;
+    for (const auto& [formula, mine] : by_formula) {
+        if (formula_limit > 0 && done++ >= formula_limit) {
+            break;
+        }
+        std::string path = dir;
+        path.append("/csv/").append(formula).append(".csv");
+        const auto csv = read_text_file(path);
+        EXPECT_FALSE(csv.empty()) << "no snapshot answer for " << formula;
+        const auto candidates = imported_candidates(csv);
+        std::vector<std::vector<std::uint64_t>> structures;
+        structures.reserve(candidates.size());
+        for (const auto& candidate : candidates) {
+            structures.push_back(structure_of(candidate.molecule));
+        }
+        for (const auto* one : mine) {
+            auto ranks = rank_full_key_case(*one, candidates, structures, tables, orderings, skips);
+            if (ranks) {
+                ranked.push_back(std::move(*ranks));
+            }
+        }
+    }
+    return ranked;
+}
+
+// The v the tuning half chooses (the method's rule): the lowest median rank among the key + v x
+// 1H orderings, then more ranked first, then the smaller v.
+std::size_t chosen_full_key(const std::vector<FullKeyCaseRanks>& cases) {
+    std::size_t best = kFullKeyBase + 1;
+    std::pair<std::size_t, long long> best_key{};
+    for (std::size_t i = kFullKeyBase + 1; i <= kFullKeyWeights.size(); ++i) {
+        const auto [median, first] = median_and_first(ranks_under(cases, true, i));
+        const std::pair<std::size_t, long long> key{median, -static_cast<long long>(first)};
+        if (i == kFullKeyBase + 1 || key < best_key) {
+            best = i;
+            best_key = key;
+        }
+    }
+    return best;
+}
+
+// One half's ranks under `ordering`: of the cases with an HMBC list (`hmbc` true), of those
+// without (false), or of all.
+std::vector<std::size_t> full_key_ranks(const std::vector<FullKeyCaseRanks>& cases, bool tuning,
+                                        std::size_t ordering, std::optional<bool> hmbc) {
+    std::vector<std::size_t> ranks;
+    for (const auto& one : cases) {
+        if (one.tuning == tuning && (!hmbc || one.hmbc == *hmbc)) {
+            ranks.push_back(one.ranks[ordering]);
+        }
+    }
+    return ranks;
+}
+
+void write_full_key_case_ranks(const std::vector<FullKeyCaseRanks>& cases,
+                               const std::vector<P1hOrdering>& orderings, const std::string& path) {
+    std::ofstream out(path);
+    out << "# The 1D 1H score on top of the page's full key, BMRB: the true structure's worst-case "
+           "rank per case and ordering (docs/methods/p1h_full_key.md).\n"
+           "case\thalf\tformula\tcandidates\tHMBC list used";
+    for (const auto& ordering : orderings) {
+        out << '\t' << ordering.name;
+    }
+    out << '\n';
+    for (const auto& one : cases) {
+        out << one.id << '\t' << (one.tuning ? "tuning" : "held-out") << '\t' << one.formula << '\t'
+            << one.candidates << '\t' << (one.hmbc ? "yes" : "no");
+        for (const auto rank : one.ranks) {
+            out << '\t' << rank;
+        }
+        out << '\n';
+    }
+    EXPECT_TRUE(out.good()) << path;
+}
+
+// The key against the key + v x 1H on one half: all cases, then with and without an HMBC list.
+void print_full_key_half(const std::vector<FullKeyCaseRanks>& ranked,
+                         const std::vector<P1hOrdering>& orderings, std::size_t chosen,
+                         bool tuning) {
+    const std::array<std::pair<std::optional<bool>, const char*>, 3> splits = {
+        std::pair{std::optional<bool>{}, "all cases"},
+        std::pair{std::optional<bool>{true}, "with an HMBC list"},
+        std::pair{std::optional<bool>{false}, "without an HMBC list"},
+    };
+    for (const auto& [hmbc, label] : splits) {
+        const auto base = full_key_ranks(ranked, tuning, kFullKeyBase, hmbc);
+        const auto with_protons = full_key_ranks(ranked, tuning, chosen, hmbc);
+        if (base.empty()) {
+            std::cout << "  " << label << ": none\n";
+            continue;
+        }
+        std::cout << "  " << label << ":\n    " << orderings[kFullKeyBase].name << ": "
+                  << rank_summary(base) << "\n    " << orderings[chosen].name << ": "
+                  << rank_summary(with_protons) << "\n    " << orderings[kFullKeyBase].name
+                  << " -> " << orderings[chosen].name << ": " << paired_with_p(base, with_protons)
+                  << "\n";
+    }
+}
+
+void print_full_key_results(const std::vector<FullKeyCaseRanks>& ranked,
+                            const std::vector<P1hOrdering>& orderings, std::size_t chosen) {
+    std::cout << "[ 1H on the full key, BMRB ] tuning half (odd):\n";
+    for (std::size_t i = 0; i < orderings.size(); ++i) {
+        std::cout << "  " << orderings[i].name << ": "
+                  << rank_summary(full_key_ranks(ranked, true, i, std::nullopt)) << "\n";
+    }
+    std::cout << "[ 1H on the full key, BMRB ] chosen on the tuning half: "
+              << orderings[chosen].name << "\n[ 1H on the full key, BMRB ] tuning half, split:\n";
+    print_full_key_half(ranked, orderings, chosen, true);
+    std::cout << "[ 1H on the full key, BMRB ] held-out half (even; H3 as a description, the "
+                 "method's Changes 1):\n";
+    print_full_key_half(ranked, orderings, chosen, false);
+}
+
+// The method's cases (p1h_scoring.md's BMRB cases and tables, with each case's HMBC list where
+// it has one), ranked by the page's key and the key + v x 1H.
+void run_full_key(const std::string& dir, const std::set<std::string, std::less<>>& formulas,
+                  std::size_t dry) {
+    const auto& all = arise::test::bmrb_cases();
+    const auto excluded = bmrb_structures(all);
+    std::size_t unused = 0;
+    const auto base = train_from(extract_records(), std::nullopt, excluded, unused);
+    const auto filler = train_from(nmrexp_label_records(), std::nullopt, excluded, unused);
+    const auto carbon = base.table.filled_from(filler.table);
+    const auto proton = train_from(proton_records(), std::nullopt, excluded, unused);
+    FullKeySkips skips;
+    std::vector<FullKeyCase> cases;
+    for (const auto& one : all) {
+        auto ready = full_key_case(one, formulas, skips);
+        if (ready) {
+            cases.push_back(std::move(*ready));
+        }
+    }
+    const auto orderings = full_key_orderings();
+    const auto ranked = rank_full_key_cases(
+        cases, dir, {.carbon = &carbon, .proton = &proton.table}, orderings, dry, skips);
+    const auto count = [&](bool tuning, std::optional<bool> hmbc) {
+        return full_key_ranks(ranked, tuning, kFullKeyBase, hmbc).size();
+    };
+    const auto& p4 = skips.p1h.p4;
+    std::cout << "[ 1H on the full key, BMRB ] " << all.size() << " cases; ranked " << ranked.size()
+              << " (" << count(true, std::nullopt) << " tuning, of them " << count(true, true)
+              << " with an HMBC list; " << count(false, std::nullopt) << " held out, of them "
+              << count(false, true) << " with an HMBC list); " << skips.hmbc_outside_windows
+              << " ranked without their HMBC list, outside the reader windows; not ranked: "
+              << p4.no_carbon_list << " no 13C list, " << p4.no_hsqc_list << " no HSQC list, "
+              << skips.p1h.no_proton_list << " no 1H list, " << p4.unreadable
+              << " structure not read, " << p4.no_snapshot << " formula without a snapshot, "
+              << skips.p1h.outside_windows << " a list outside the reader windows, "
+              << p4.truth_missing << " true structure not among the cleaned candidates; "
+              << p4.several_truths << " ranked with several true candidates\n";
+    if (dry > 0) {
+        return;
+    }
+    ASSERT_GT(count(true, std::nullopt), 0U);
+    ASSERT_GT(count(false, std::nullopt), 0U);
+    if (const char* out = std::getenv("ARISE_P1H_OUT_DIR")) {  // NOLINT(concurrency-mt-unsafe)
+        write_full_key_case_ranks(ranked, orderings, std::string{out} + "/full_key_cases.tsv");
+    }
+    print_full_key_results(ranked, orderings, chosen_full_key(ranked));
+}
+#endif
+
+// A report, not a check (docs/methods/p1h_full_key.md, every detail fixed before any result):
+// the true structure's rank among its formula's PubChem candidates (snapshot release
+// pubchem-snapshots-2026-12-10), ordered by the carbon-fit tier, then the page's key (13C +
+// 2 x HSQC + 0.5 x HMBC) or the key + v x 1H (I2 O1); v is chosen on BMRB's odd half and the
+// even half is described (the method's Changes 1). Needs ARISE_SNAPSHOT_DIR=<dir> (see
+// .github/workflows/p1h-ranking.yml), skipped without it; ARISE_P1H_OUT_DIR=<dir> also writes
+// every case's ranks; ARISE_P1H_DRY_FORMULAS=<n> ranks the first n formulas and prints counts
+// only.
+TEST(CarbonFitReference, DISABLED_ProtonScoreFullKey) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "measured natively over the snapshot release";
+#else
+    const char* dir_text = std::getenv("ARISE_SNAPSHOT_DIR");  // NOLINT(concurrency-mt-unsafe)
+    if (dir_text == nullptr) {
+        GTEST_SKIP() << "set ARISE_SNAPSHOT_DIR to the unpacked snapshot release";
+    }
+    const std::string dir{dir_text};
+    const auto formulas = snapshot_formulas(dir);
+    ASSERT_FALSE(formulas.empty()) << "no manifest in " << dir;
+    run_full_key(dir, formulas, env_count("ARISE_P1H_DRY_FORMULAS"));
+#endif
+}
+
 // ---- The 1D 1H ranking, checks of its helpers (docs/methods/p1h_scoring.md) ----------------
 
 // The orderings are the method's: the tier alone, 13C alone, 1H alone under each variant, the
@@ -4268,6 +4637,101 @@ TEST(CarbonFitReference, P1hBmrbIntegralsAreReadAsListed) {
     EXPECT_EQ(peaks, 3847U);
     EXPECT_EQ(whole, 2287U);
     EXPECT_EQ(fractional, 553U);
+#endif
+}
+
+// ---- The 1D 1H score on top of the page's full key, checks (docs/methods/p1h_full_key.md) ----
+
+// The orderings are the method's: the page's key, then the key + v x 1H (I2 O1) for v of 0.5,
+// 1, 2 and 4, in the order the choice breaks ties (the smaller v first).
+TEST(CarbonFitReference, P1hFullKeyOrderingsAreTheMethods) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto orderings = full_key_orderings();
+    std::vector<std::tuple<std::string, double, double, double, std::size_t>> actual;
+    actual.reserve(orderings.size());
+    for (const auto& o : orderings) {
+        actual.emplace_back(o.name, o.carbon, o.hsqc, o.proton, o.variant);
+    }
+    const std::vector<std::tuple<std::string, double, double, double, std::size_t>> expected = {
+        {"13C + 2 x HSQC + 0.5 x HMBC", 1, 0, 0, 2},
+        {"13C + 2 x HSQC + 0.5 x HMBC + 0.5 x 1H, I2 O1", 1, 0, 0.5, 2},
+        {"13C + 2 x HSQC + 0.5 x HMBC + 1 x 1H, I2 O1", 1, 0, 1, 2},
+        {"13C + 2 x HSQC + 0.5 x HMBC + 2 x 1H, I2 O1", 1, 0, 2, 2},
+        {"13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1", 1, 0, 4, 2},
+    };
+    EXPECT_EQ(actual, expected);
+    EXPECT_STREQ(kP1hVariants[kFullKeyVariant], "I2 O1");
+#endif
+}
+
+// The page's key (src/pipeline/pipeline.cpp, key_of): 13C + 2 x HSQC, plus 0.5 x HMBC only when
+// the candidate has an HMBC score.
+TEST(CarbonFitReference, P1hFullKeyBaseIsThePagesKey) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    EXPECT_EQ(full_key_base(1.0, 2.0, std::nullopt), 5.0);
+    EXPECT_EQ(full_key_base(1.0, 2.0, 4.0), 7.0);
+    EXPECT_EQ(full_key_base(1.0, 2.0, 0.0), 5.0);
+    EXPECT_EQ(kFullKeyFourBond, 0.5);
+#endif
+}
+
+// The choice: the lowest tuning-half median among the four v (never the base), then more ranked
+// first, then the smaller v; the held-out half plays no part.
+TEST(CarbonFitReference, P1hFullKeyChoosesByMedianThenFirstThenSmallerV) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto with_ranks = [](bool tuning, std::vector<std::size_t> ranks) {
+        FullKeyCaseRanks one;
+        one.tuning = tuning;
+        one.ranks = std::move(ranks);
+        return one;
+    };
+    // The base ranks best, but it is not a choice; all v tie, so the smallest wins.
+    EXPECT_EQ(chosen_full_key({with_ranks(true, {1, 5, 5, 5, 5})}), 1U);
+    // The lowest median wins.
+    EXPECT_EQ(chosen_full_key({with_ranks(true, {9, 5, 5, 2, 5})}), 3U);
+    // Equal medians: more ranked first wins (v = 4 here).
+    EXPECT_EQ(chosen_full_key({
+                  with_ranks(true, {9, 3, 3, 3, 1}),
+                  with_ranks(true, {9, 3, 3, 3, 3}),
+                  with_ranks(true, {9, 4, 4, 4, 4}),
+              }),
+              4U);
+    // Held-out ranks are ignored.
+    EXPECT_EQ(
+        chosen_full_key({with_ranks(true, {9, 5, 5, 5, 5}), with_ranks(false, {9, 9, 1, 9, 9})}),
+        1U);
+#endif
+}
+
+// The split the method reports: the ranks of one half under one ordering, of the cases with an
+// HMBC list, of those without, or of all.
+TEST(CarbonFitReference, P1hFullKeySplitsCasesByHmbc) {
+#ifdef __EMSCRIPTEN__
+    GTEST_SKIP() << "the 1H ranking report runs natively";
+#else
+    const auto one = [](bool tuning, bool hmbc, std::size_t rank) {
+        FullKeyCaseRanks c;
+        c.tuning = tuning;
+        c.hmbc = hmbc;
+        c.ranks = {rank, rank + 10};
+        return c;
+    };
+    const std::vector<FullKeyCaseRanks> cases = {
+        one(false, true, 1),
+        one(false, false, 2),
+        one(true, true, 3),
+        one(false, true, 4),
+    };
+    EXPECT_EQ(full_key_ranks(cases, false, 0, std::nullopt), (std::vector<std::size_t>{1, 2, 4}));
+    EXPECT_EQ(full_key_ranks(cases, false, 1, true), (std::vector<std::size_t>{11, 14}));
+    EXPECT_EQ(full_key_ranks(cases, false, 0, false), (std::vector<std::size_t>{2}));
+    EXPECT_EQ(full_key_ranks(cases, true, 0, true), (std::vector<std::size_t>{3}));
 #endif
 }
 

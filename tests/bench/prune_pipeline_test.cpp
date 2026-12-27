@@ -693,6 +693,63 @@ TEST(BenchmarkChain, ScoresHsqcAndHmbcExactlyAsThePipelineDoes) {
     }
 }
 
+// A 1D 1H list for the small chain: one peak per derived HSQC cross peak, at its 1H shift,
+// with an integral of 1.
+std::vector<arise::io::ObservedPeak> small_protons(const SmallChain& chain) {
+    std::vector<arise::io::ObservedPeak> peaks;
+    peaks.reserve(chain.spectra.correlations.hsqc.size());
+    for (const auto& cross : chain.spectra.correlations.hsqc) {
+        peaks.push_back({.shift = cross.proton, .integral = 1.0});
+    }
+    return peaks;
+}
+
+TEST(BenchmarkChain, ProtonOptionsAreTheChosenVariant) {
+    const auto options = arise::bench::proton_options();
+    EXPECT_TRUE(options.use_integrals);
+    EXPECT_FALSE(options.fit_offset);
+    const arise::predict::ProtonScoreOptions defaults;
+    EXPECT_EQ(options.cap, defaults.cap);
+    EXPECT_EQ(options.unknown, defaults.unknown);
+    EXPECT_EQ(options.expected_error, defaults.expected_error);
+}
+
+// What differs between candidate `i`'s 1H score from the benchmark's stage and from
+// predict::score_protons called directly; empty when nothing does.
+std::string_view proton_difference(const SmallChain& chain,
+                                   std::span<const arise::io::ObservedPeak> peaks,
+                                   const std::optional<arise::predict::ProtonScore>& score,
+                                   std::size_t i) {
+    if (!chain.carbon[i]) {
+        return score ? "an eliminated candidate was scored" : "";
+    }
+    const auto& molecule = chain.parsed.molecules[i];
+    const auto direct = arise::predict::score_protons(
+        molecule, arise::chem::Perception{molecule}, chain.fits[i].most_classes, peaks,
+        chain.spectra.proton_table, arise::bench::proton_options());
+    if (!direct || score != std::optional{direct.value()}) {
+        return "the 1H score differs";
+    }
+    return "";
+}
+
+TEST(BenchmarkChain, Scores1hExactlyAsPredictDoes) {
+    const auto chain = small_chain();
+    const auto& molecules = chain.parsed.molecules;
+    const auto peaks = small_protons(chain);
+    ASSERT_FALSE(peaks.empty());
+    const auto scores =
+        arise::bench::score_protons(molecules, chain.fits, chain.perceptions, chain.predictions,
+                                    peaks, chain.spectra.proton_table);
+    ASSERT_TRUE(scores) << scores.error().message;
+    ASSERT_EQ(scores.value().size(), molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        EXPECT_EQ(proton_difference(chain, peaks, scores.value()[i], i), "") << i;
+    }
+    EXPECT_TRUE(std::any_of(scores.value().begin(), scores.value().end(),
+                            [](const auto& s) { return s.has_value(); }));
+}
+
 TEST(BenchmarkChain, TheSmallChainScoresSomeCandidatesAndEliminatesOthers) {
     const auto chain = small_chain();
     const auto scored = std::count_if(chain.carbon.begin(), chain.carbon.end(),
@@ -740,6 +797,32 @@ TEST(BenchmarkChain, HsqcStageNeedsOneEntryPerMolecule) {
     // No candidate scored: nothing to do, and no error.
     const auto none =
         arise::bench::score_hsqc(molecules, in.fits, in.perceptions, in.predictions, peaks, table);
+    ASSERT_TRUE(none);
+    EXPECT_TRUE(std::none_of(none.value().begin(), none.value().end(),
+                             [](const auto& s) { return s.has_value(); }));
+}
+
+TEST(BenchmarkChain, ProtonStageNeedsOneEntryPerMolecule) {
+    const UnscoredInputs in;
+    const std::vector<arise::io::ObservedPeak> peaks = {
+        {.shift = arise::core::Ppm{1.0}, .integral = 3.0},
+    };
+    const auto& table = in.spectra.proton_table;
+    const auto& molecules = in.parsed.molecules;
+    for (const auto& result : {
+             arise::bench::score_protons(molecules, short_by_one(in.fits), in.perceptions,
+                                         in.predictions, peaks, table),
+             arise::bench::score_protons(molecules, in.fits, short_by_one(in.perceptions),
+                                         in.predictions, peaks, table),
+             arise::bench::score_protons(molecules, in.fits, in.perceptions,
+                                         short_by_one(in.predictions), peaks, table),
+         }) {
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error().code, ErrorCode::InvalidArgument);
+    }
+    // No candidate scored: nothing to do, and no error.
+    const auto none = arise::bench::score_protons(molecules, in.fits, in.perceptions,
+                                                  in.predictions, peaks, table);
     ASSERT_TRUE(none);
     EXPECT_TRUE(std::none_of(none.value().begin(), none.value().end(),
                              [](const auto& s) { return s.has_value(); }));

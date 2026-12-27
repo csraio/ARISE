@@ -4,8 +4,9 @@
 // HMBC as the page scores them, reported apart from the pruning total. Two cases are run:
 // - the pruning case (nmrshiftdb2 record 2337, C15H20O3), whose HSQC and HMBC are derived from
 //   ARISE (derive_correlations; docs/methods/benchmark_full_scoring.md);
-// - the real case, a BMRB sample with measured 13C, DEPT, HSQC and HMBC
-//   (docs/methods/benchmark_real_case.md).
+// - the real case, a BMRB sample with measured 13C, DEPT, HSQC, HMBC and 1D 1H
+//   (docs/methods/benchmark_real_case.md); its 1H score is timed apart and not guarded
+//   (docs/methods/p1h_full_key.md, section 6).
 // --budget-ms and --score-budget-ms judge the pruning case, as they always have;
 // --full-score-budget-ms judges the real case. The data are compiled in, so the same program
 // runs natively and under Node.
@@ -57,7 +58,9 @@ struct Samples {
     std::array<std::vector<double>, kScenarios.size()> score;
     std::array<std::vector<double>, kScenarios.size()> hsqc;
     std::array<std::vector<double>, kScenarios.size()> hmbc;
-    std::array<std::vector<double>, kScenarios.size()> full;  // score + hsqc + hmbc, per run
+    std::array<std::vector<double>, kScenarios.size()> full;         // score + hsqc + hmbc, per run
+    std::array<std::vector<double>, kScenarios.size()> proton;       // only with a 1H list
+    std::array<std::vector<double>, kScenarios.size()> with_proton;  // full + proton, per run
     std::array<std::size_t, kScenarios.size()> scored{};
     std::size_t rows = 0;
     std::size_t candidates = 0;
@@ -91,6 +94,7 @@ struct BenchCase {
     std::string csv;
     AllEvidence evidence;
     arise::bench::DerivedCorrelations correlations;
+    std::vector<arise::io::ObservedPeak> protons;  // its 1D 1H list; empty when none
 };
 
 // The scoring stages' times for one scenario, in milliseconds.
@@ -98,15 +102,18 @@ struct ScoreTimes {
     double carbon = 0;
     double hsqc = 0;
     double hmbc = 0;
+    double proton = 0;
     std::size_t scored = 0;
 };
 
-// Times the three scoring stages for one scenario: 13C, then HSQC, then HMBC.
+// Times the scoring stages for one scenario: 13C, then HSQC, then HMBC, then the 1D 1H
+// (docs/methods/p1h_full_key.md, section 6) when the case has a 1H list.
 arise::core::Result<ScoreTimes> score_once(
     const arise::bench::Parsed& parsed, const std::vector<arise::filter::CarbonFit>& fits,
     const std::vector<std::optional<arise::chem::Perception>>& perceptions,
     const arise::bench::Evidence& evidence, const Tables& tables,
-    const arise::bench::DerivedCorrelations& correlations) {
+    const arise::bench::DerivedCorrelations& correlations,
+    const std::vector<arise::io::ObservedPeak>& protons) {
     ScoreTimes times;
     auto start = Clock::now();
     std::vector<std::vector<arise::predict::ShiftPrediction>> predictions;
@@ -130,6 +137,15 @@ arise::core::Result<ScoreTimes> score_once(
     times.hmbc = since(start);
     if (!hmbc) {
         return hmbc.error();
+    }
+    if (!protons.empty()) {
+        start = Clock::now();
+        const auto proton = arise::bench::score_protons(parsed.molecules, fits, perceptions,
+                                                        predictions, protons, tables.proton);
+        times.proton = since(start);
+        if (!proton) {
+            return proton.error();
+        }
     }
     times.scored =
         static_cast<std::size_t>(std::count_if(carbon.value().begin(), carbon.value().end(),
@@ -171,7 +187,7 @@ std::optional<std::string> run_once(const BenchCase& bench_case, const Tables& t
             return "the ranking lost candidates";
         }
         const auto times = score_once(parsed, fits.value(), perceptions, evidence[s], tables,
-                                      bench_case.correlations);
+                                      bench_case.correlations, bench_case.protons);
         if (!times) {
             return times.error().message;
         }
@@ -185,6 +201,10 @@ std::optional<std::string> run_once(const BenchCase& bench_case, const Tables& t
             samples.hsqc[s].push_back(t.hsqc);
             samples.hmbc[s].push_back(t.hmbc);
             samples.full[s].push_back(t.carbon + t.hsqc + t.hmbc);
+            if (!bench_case.protons.empty()) {
+                samples.proton[s].push_back(t.proton);
+                samples.with_proton[s].push_back(t.carbon + t.hsqc + t.hmbc + t.proton);
+            }
         }
     }
     return std::nullopt;
@@ -218,13 +238,21 @@ void print_report(const BenchCase& bench_case, const Samples& samples, std::size
     }
     std::cout << "  scoring (apart from the total; candidates scored), against "
               << correlations.hsqc.size() << " HSQC and " << correlations.hmbc.size()
-              << " HMBC cross peaks " << bench_case.correlated << ":\n";
+              << " HMBC cross peaks " << bench_case.correlated;
+    if (!bench_case.protons.empty()) {
+        std::cout << ", and " << bench_case.protons.size() << " 1D 1H peaks (I2 O1)";
+    }
+    std::cout << ":\n";
     for (std::size_t s = 0; s < kScenarios.size(); ++s) {
         const std::string name{arise::bench::to_string(kScenarios[s])};
         print_row("13C " + name + " (" + std::to_string(samples.scored[s]) + ")", samples.score[s]);
         print_row("HSQC " + name, samples.hsqc[s]);
         print_row("HMBC " + name, samples.hmbc[s]);
         print_row("SCORING " + name, samples.full[s]);
+        if (!bench_case.protons.empty()) {
+            print_row("1H " + name, samples.proton[s]);
+            print_row("SCORING+1H " + name, samples.with_proton[s]);
+        }
     }
 }
 
@@ -309,6 +337,7 @@ arise::core::Result<BenchCase> pruning_case(const Tables& tables) {
         .csv = arise::test::join_chunks(arise::test::kBenchmarkPubchemChunks),
         .evidence = std::move(evidence).value(),
         .correlations = std::move(correlations).value(),
+        .protons = {},
     };
 }
 
@@ -337,6 +366,7 @@ arise::core::Result<BenchCase> real_case() {
         .csv = arise::test::join_chunks(arise::test::kRealCasePubchemChunks),
         .evidence = std::move(evidence).value(),
         .correlations = std::move(real.value().correlations),
+        .protons = std::move(real.value().protons),
     };
 }
 

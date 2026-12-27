@@ -1,0 +1,47 @@
+# Commit 1661505e8b5dd658db5eb3303d2fb7e7151a23ce, run 52033340725, ref refs/pull/91/merge, dry formulas 0, test ProtonScoreFullKey.
+Running main() from /home/runner/work/ARISE/ARISE/build/release/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = *.DISABLED_ProtonScoreFullKey
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CarbonFitReference
+[ RUN      ] CarbonFitReference.DISABLED_ProtonScoreFullKey
+[ 1H on the full key, BMRB ] 694 cases; ranked 548 (290 tuning, of them 73 with an HMBC list; 258 held out, of them 70 with an HMBC list); 0 ranked without their HMBC list, outside the reader windows; not ranked: 6 no 13C list, 0 no HSQC list, 0 no 1H list, 0 structure not read, 131 formula without a snapshot, 3 a list outside the reader windows, 6 true structure not among the cleaned candidates; 0 ranked with several true candidates
+[ 1H on the full key, BMRB ] tuning half (odd):
+  13C + 2 x HSQC + 0.5 x HMBC: 290 records: median 13, 90th percentile 131, worst 1117; first 58, top 10 139
+  13C + 2 x HSQC + 0.5 x HMBC + 0.5 x 1H, I2 O1: 290 records: median 12, 90th percentile 128, worst 987; first 63, top 10 136
+  13C + 2 x HSQC + 0.5 x HMBC + 1 x 1H, I2 O1: 290 records: median 12, 90th percentile 137, worst 1044; first 62, top 10 141
+  13C + 2 x HSQC + 0.5 x HMBC + 2 x 1H, I2 O1: 290 records: median 13, 90th percentile 141, worst 1122; first 60, top 10 136
+  13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 290 records: median 11, 90th percentile 169, worst 1554; first 57, top 10 141
+[ 1H on the full key, BMRB ] chosen on the tuning half: 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1
+[ 1H on the full key, BMRB ] tuning half, split:
+  all cases:
+    13C + 2 x HSQC + 0.5 x HMBC: 290 records: median 13, 90th percentile 131, worst 1117; first 58, top 10 139
+    13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 290 records: median 11, 90th percentile 169, worst 1554; first 57, top 10 141
+    13C + 2 x HSQC + 0.5 x HMBC -> 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 129 better, 56 same, 105 worse (sign test p = 0.13)
+  with an HMBC list:
+    13C + 2 x HSQC + 0.5 x HMBC: 73 records: median 16, 90th percentile 148, worst 746; first 16, top 10 31
+    13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 73 records: median 16, 90th percentile 191, worst 1554; first 13, top 10 31
+    13C + 2 x HSQC + 0.5 x HMBC -> 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 33 better, 14 same, 26 worse (sign test p = 0.43)
+  without an HMBC list:
+    13C + 2 x HSQC + 0.5 x HMBC: 217 records: median 11, 90th percentile 122, worst 1117; first 42, top 10 108
+    13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 217 records: median 10, 90th percentile 159, worst 1227; first 44, top 10 110
+    13C + 2 x HSQC + 0.5 x HMBC -> 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 96 better, 42 same, 79 worse (sign test p = 0.23)
+[ 1H on the full key, BMRB ] held-out half (even; H3 as a description, the method's Changes 1):
+  all cases:
+    13C + 2 x HSQC + 0.5 x HMBC: 258 records: median 14, 90th percentile 162, worst 4890; first 37, top 10 118
+    13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 258 records: median 13, 90th percentile 139, worst 4890; first 43, top 10 119
+    13C + 2 x HSQC + 0.5 x HMBC -> 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 119 better, 38 same, 101 worse (sign test p = 0.25)
+  with an HMBC list:
+    13C + 2 x HSQC + 0.5 x HMBC: 70 records: median 11, 90th percentile 224, worst 913; first 14, top 10 34
+    13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 70 records: median 13, 90th percentile 139, worst 927; first 14, top 10 31
+    13C + 2 x HSQC + 0.5 x HMBC -> 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 26 better, 11 same, 33 worse (sign test p = 0.43)
+  without an HMBC list:
+    13C + 2 x HSQC + 0.5 x HMBC: 188 records: median 15, 90th percentile 152, worst 4890; first 23, top 10 84
+    13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 188 records: median 12, 90th percentile 157, worst 4890; first 29, top 10 88
+    13C + 2 x HSQC + 0.5 x HMBC -> 13C + 2 x HSQC + 0.5 x HMBC + 4 x 1H, I2 O1: 93 better, 27 same, 68 worse (sign test p = 0.058)
+[       OK ] CarbonFitReference.DISABLED_ProtonScoreFullKey (87434 ms)
+[----------] 1 test from CarbonFitReference (87434 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (87434 ms total)
+[  PASSED  ] 1 test.

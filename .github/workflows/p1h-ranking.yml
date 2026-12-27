@@ -5,7 +5,9 @@ name: 1H score ranking (by hand)
 # records with a rebuilt 1H list. Started by hand only: "Run workflow" on GitHub
 # (`gh workflow run p1h-ranking.yml`), or a label on a pull request (`run-p1h-counts` for the
 # counts-only run, `run-p1h-ranking` for the real one), so it never runs on an ordinary pull
-# request push or blocks CI. Its report is uploaded as an artifact and reaches main only through a
+# request push or blocks CI. The labels `run-p1h-full-counts` and `run-p1h-full-ranking` (or the
+# input `report: full-key`) run instead the 1H score on top of the page's full key
+# (docs/methods/p1h_full_key.md). Its report is uploaded as an artifact and reaches main only through a
 # normal pull request.
 on:
   workflow_dispatch:
@@ -14,6 +16,10 @@ on:
         description: "Counts only, over the first N BMRB formulas (0 = the real run)"
         required: false
         default: "0"
+      report:
+        description: "scoring (docs/methods/p1h_scoring.md) or full-key (docs/methods/p1h_full_key.md)"
+        required: false
+        default: "scoring"
   pull_request:
     types: [labeled]
 
@@ -30,7 +36,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.label.name == 'run-p1h-counts' ||
-      github.event.label.name == 'run-p1h-ranking'
+      github.event.label.name == 'run-p1h-ranking' ||
+      github.event.label.name == 'run-p1h-full-counts' ||
+      github.event.label.name == 'run-p1h-full-ranking'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -73,14 +81,15 @@ jobs:
           ARISE_P1H_OUT_DIR: report
           # The counts-only label ranks every formula (more than BMRB has) but prints counts
           # only.
-          ARISE_P1H_DRY_FORMULAS: ${{ inputs.dry_formulas || (github.event.label.name == 'run-p1h-counts' && '100000') || '0' }}
+          ARISE_P1H_DRY_FORMULAS: ${{ inputs.dry_formulas || ((github.event.label.name == 'run-p1h-counts' || github.event.label.name == 'run-p1h-full-counts') && '100000') || '0' }}
+          ARISE_P1H_TEST: ${{ (inputs.report == 'full-key' || github.event.label.name == 'run-p1h-full-counts' || github.event.label.name == 'run-p1h-full-ranking') && 'ProtonScoreFullKey' || 'ProtonScoreRanking' }}
         run: |
           set -eu
           mkdir report
           {
-            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF, dry formulas $ARISE_P1H_DRY_FORMULAS."
+            echo "# Commit $GITHUB_SHA, run $GITHUB_RUN_ID, ref $GITHUB_REF, dry formulas $ARISE_P1H_DRY_FORMULAS, test $ARISE_P1H_TEST."
             build/release/tests/filter/arise_filter_tests --gtest_also_run_disabled_tests \
-              --gtest_filter='*ProtonScoreRanking'
+              --gtest_filter="*.DISABLED_$ARISE_P1H_TEST"
           } > report/report.txt 2>&1 || status=$?
           cat report/report.txt
           exit "${status:-0}"

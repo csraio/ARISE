@@ -469,6 +469,43 @@ core::Result<std::vector<std::optional<predict::HsqcScore>>> score_hsqc(
     return scores;
 }
 
+predict::ProtonScoreOptions proton_options() {
+    predict::ProtonScoreOptions options;
+    options.use_integrals = true;
+    options.fit_offset = false;
+    return options;
+}
+
+core::Result<std::vector<std::optional<predict::ProtonScore>>> score_protons(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const std::vector<predict::ShiftPrediction>> carbon_predictions,
+    std::span<const io::ObservedPeak> protons, const predict::ShiftTable& proton_table) {
+    if (fits.size() != molecules.size() || perceptions.size() != molecules.size() ||
+        carbon_predictions.size() != molecules.size()) {
+        return invalid(
+            "the 1H stage needs one fit, perception and 13C prediction list per molecule");
+    }
+    const auto options = proton_options();
+    std::vector<std::optional<predict::ProtonScore>> scores(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
+        if (carbon_predictions[i].empty()) {
+            continue;
+        }
+        const auto& kept = perceptions[i];
+        auto scored =
+            kept ? predict::score_protons(molecules[i], *kept, fits[i].most_classes, protons,
+                                          proton_table, options)
+                 : predict::score_protons(molecules[i], chem::Perception{molecules[i]},
+                                          fits[i].most_classes, protons, proton_table, options);
+        if (!scored) {
+            return std::move(scored).error();
+        }
+        scores[i] = std::move(scored).value();
+    }
+    return scores;
+}
+
 core::Result<std::vector<std::optional<predict::HmbcScore>>> score_hmbc(
     std::span<const chem::Molecule> molecules,
     std::span<const std::optional<predict::CarbonScore>> carbon_scores,
@@ -524,9 +561,10 @@ struct SampleLists {
     std::vector<io::DeptPeak> dept90;
     std::vector<io::CorrelationPeak> hsqc;
     std::vector<io::CorrelationPeak> hmbc;
+    std::vector<io::ObservedPeak> protons;
 };
 
-// "-" for no shift, a finite decimal, or none for anything else.
+// "-" for none, a finite decimal (a shift or an integral), or none for anything else.
 std::optional<std::optional<double>> read_shift(std::string_view text) {
     if (text == "-") {
         return std::optional<double>{};
@@ -577,8 +615,19 @@ std::optional<core::Error> add_peak(const std::vector<std::string_view>& fields,
         add_cross_peak(list, *h, *c, lists);
         return std::nullopt;
     }
+    if (list == "1H") {
+        const auto integral = read_shift(fields[7]);
+        if (!*h || !integral) {
+            return parse_error(
+                "a 1H peak needs a 1H shift and an integral that is '-' or a "
+                "number: " +
+                line());
+        }
+        lists.protons.push_back({.shift = core::Ppm{**h}, .integral = *integral});
+        return std::nullopt;
+    }
     if (list != "13C" && list != "DEPT135" && list != "DEPT90") {
-        return std::nullopt;  // the 1D 1H list is not used
+        return std::nullopt;
     }
     if (!*c) {
         return parse_error("a " + std::string{list} + " peak without a 13C shift: " + line());
@@ -682,6 +731,7 @@ core::Result<RealCase> read_real_case(const TakenCase& taken, std::string_view c
     real.spectrum.peaks = std::move(peaks).value();
     real.correlations.hsqc = std::move(lists.hsqc);
     real.correlations.hmbc = std::move(lists.hmbc);
+    real.protons = std::move(lists.protons);
     return real;
 }
 

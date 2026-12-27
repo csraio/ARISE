@@ -13,6 +13,7 @@
 #include "arise/nmr1d/dept.hpp"
 #include "arise/predict/hmbc_score.hpp"
 #include "arise/predict/hsqc_score.hpp"
+#include "arise/predict/proton_score.hpp"
 #include "arise/predict/score.hpp"
 #include "arise/predict/shift_table.hpp"
 
@@ -168,6 +169,22 @@ struct DerivedCorrelations {
     std::span<const io::CorrelationPeak> hmbc, std::span<const io::CorrelationPeak> hsqc,
     std::span<const nmr1d::CarbonAssignment> peaks);
 
+/// The 1D 1H score's options in the benchmark: p1h_scoring.md's choice, integrals used (I2)
+/// and no fitted offset (O1); otherwise predict::ProtonScoreOptions' defaults.
+[[nodiscard]] predict::ProtonScoreOptions proton_options();
+
+/// Stage 8 (docs/methods/p1h_full_key.md, section 6): predict::score_protons with
+/// proton_options() on every candidate stage 5 scored (a non-empty list in
+/// `carbon_predictions`), with the fit's classes and the kept perception (worked out afresh
+/// where none was kept), predicting 1H on `proton_table`; none for the others. InvalidArgument
+/// when `fits`, `perceptions` or `carbon_predictions` does not hold one entry per molecule;
+/// score_protons' own errors otherwise.
+[[nodiscard]] core::Result<std::vector<std::optional<predict::ProtonScore>>> score_protons(
+    std::span<const chem::Molecule> molecules, std::span<const filter::CarbonFit> fits,
+    std::span<const std::optional<chem::Perception>> perceptions,
+    std::span<const std::vector<predict::ShiftPrediction>> carbon_predictions,
+    std::span<const io::ObservedPeak> protons, const predict::ShiftTable& proton_table);
+
 /// The real case the walk over BMRB took (tests/data/benchmark_case/walked.tsv;
 /// docs/methods/benchmark_real_case.md).
 struct TakenCase {
@@ -192,14 +209,18 @@ struct RealCase {
     /// The sample's HSQC and HMBC cross peaks with both shifts, in file order, without
     /// intensities (measured, not derived).
     DerivedCorrelations correlations;
+    /// The sample's 1D 1H peaks, in file order, each with its listed integral (none for "-");
+    /// empty when the sample has no 1D 1H list.
+    std::vector<io::ObservedPeak> protons;
 };
 
 /// The case `taken` from the BMRB extract's texts (bmrb_cases.tsv, bmrb_peaks.tsv and
 /// bmrb_hmbc.tsv; '#' comments). DEPT-135 peaks are read as phased ("positive" +1,
 /// "negative" -1); DEPT-90 lists no phase and its peaks are read as positive. NotFound when
 /// the case is not in bmrb_cases.tsv; ParseError for a line of the case with a missing or bad
-/// field; InvalidArgument when one of the 13C, DEPT-135, DEPT-90, HSQC or HMBC lists is
-/// empty; classify_carbons' errors otherwise.
+/// field (a 1D 1H peak needs a 1H shift, and its integral is "-" or a finite decimal);
+/// InvalidArgument when one of the 13C, DEPT-135, DEPT-90, HSQC or HMBC lists is empty;
+/// classify_carbons' errors otherwise.
 [[nodiscard]] core::Result<RealCase> read_real_case(const TakenCase& taken,
                                                     std::string_view cases_text,
                                                     std::string_view peaks_text,

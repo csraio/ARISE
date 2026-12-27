@@ -6,7 +6,8 @@ stage, plus the scoring of the survivors by predicted 13C and against an HSQC an
 - the pruning case, nmrshiftdb2 record 2337 (C15H20O3), whose HSQC and HMBC are derived from
   ARISE (`docs/methods/benchmark_full_scoring.md`);
 - the real case, the BMRB sample the walk took (`tests/data/benchmark_case/walked.tsv`), with
-  measured 13C, DEPT, HSQC and HMBC (`docs/methods/benchmark_real_case.md`).
+  measured 13C, DEPT, HSQC and HMBC (`docs/methods/benchmark_real_case.md`), and its 1D 1H
+  list, whose 1H score is timed apart and not guarded (`docs/methods/p1h_full_key.md`).
 `--budget-ms <ms>` exits 1 when the pruning case's slowest median pruning total is over budget,
 `--score-budget-ms <ms>` does the same for its median 13C scoring time, and
 `--full-score-budget-ms <ms>` for the real case's median full (13C + HSQC + HMBC) scoring time.
