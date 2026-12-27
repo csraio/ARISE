@@ -150,4 +150,12 @@ The work stops there. The chemist gets a rundown before anything else is done:
 
 ## Changes
 
-None yet.
+1. **The real case's 1D 1H list is also timed** (2026-12-26, `p1h_full_key.md` section 6,
+   before any time was seen). The sample's 1D 1H list (7 peaks, with their listed integrals)
+   is read with its other lists. `arise_bench` times a fourth scoring stage, the 1D 1H score
+   (integrals used, no offset), on every candidate the 13C stage scored.
+   - It prints the stage's time, and 13C + HSQC + HMBC + 1H together, beside the existing rows.
+   - The guarded full-scoring time (`--full-score-budget-ms`) stays 13C + HSQC + HMBC, so the
+     guard and its history are unchanged.
+   - The scoring snapshot does not record 1H scores. The page does not score 1H yet, so there
+     is no engine output for speed work to keep unchanged.

@@ -166,6 +166,43 @@ TEST(BenchmarkRealCase, ReadsTheSamplesCrossPeaksWithBothShifts) {
     EXPECT_EQ(real.value().correlations.hmbc, (std::vector<Peak>{at(1.5, 20.0), at(2.5, 50.0)}));
 }
 
+// A 1D 1H line of sample `sample` of bmse1 with integral `integral`.
+std::string proton(std::string_view h, std::string_view integral, std::string_view sample = "1") {
+    return "bmse1\t" + std::string{sample} + "\t1H\t2\t" + std::string{h} + "\t-\t-\t" +
+           std::string{integral} + "\t-\t-";
+}
+
+TEST(BenchmarkRealCase, ReadsTheSamples1hPeaksWithTheirIntegrals) {
+    Lists lists;
+    lists.peaks.push_back(proton("2.0", "3"));
+    lists.peaks.push_back(proton("4.0", "1.5", "2"));  // another sample
+    const auto real = lists.read();
+    ASSERT_TRUE(real) << real.error().message;
+    const std::vector<arise::io::ObservedPeak> expected = {
+        {.shift = arise::core::Ppm{1.0}, .integral = std::nullopt},
+        {.shift = arise::core::Ppm{2.0}, .integral = 3.0},
+    };
+    EXPECT_EQ(real.value().protons, expected);
+}
+
+TEST(BenchmarkRealCase, WithoutA1hListTheListIsEmpty) {
+    Lists lists;
+    lists.peaks.erase(lists.peaks.begin());  // the only 1H line
+    const auto real = lists.read();
+    ASSERT_TRUE(real) << real.error().message;
+    EXPECT_TRUE(real.value().protons.empty());
+}
+
+TEST(BenchmarkRealCase, RejectsBad1hPeaks) {
+    for (const auto& line : {proton("-", "3"), proton("2.0", "x"), proton("2.0", "inf")}) {
+        Lists lists;
+        lists.peaks.push_back(line);
+        const auto real = lists.read();
+        ASSERT_FALSE(real) << line;
+        EXPECT_EQ(real.error().code, ErrorCode::ParseError) << line;
+    }
+}
+
 TEST(BenchmarkRealCase, AMissingCaseIsNotFound) {
     Lists lists;
     lists.cases.erase(lists.cases.begin());
@@ -244,6 +281,9 @@ TEST(BenchmarkReference, TheRealCaseHasEveryPeakOfItsLists) {
     EXPECT_EQ(real.spectrum.peaks.size(), one->list("13C").size());
     EXPECT_EQ(real.correlations.hsqc.size(), one->list("HSQC").size());
     EXPECT_EQ(real.correlations.hmbc.size(), one->list("HMBC").size());
+    EXPECT_EQ(real.protons.size(), one->list("1H").size());
+    // docs/methods/p1h_full_key.md, section 6: the real case has a 1D 1H list of 7 peaks.
+    EXPECT_EQ(real.protons.size(), 7U);
     EXPECT_EQ(real.spectrum.structure, one->smiles);
 }
 
